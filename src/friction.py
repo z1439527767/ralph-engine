@@ -1,0 +1,905 @@
+"""
+friction.py — Advanced cognitive systems learned from Claude Code.
+
+Integrated from ~/.claude framework (1078 pulses, streak 38):
+
+1. FrictionDetector  — user frustration/repetition/correction detection (sense-signals)
+2. SalienceGate      — thalamic attention filter (relevance/novelty/urgency)
+3. ImmuneSystem      — L1 innate threat detection + L2 adaptive vaccination
+4. FailurePredictor  — pre-mortem risk analysis (assume failure→find causes→Go/No-Go)
+5. PreCommitPipeline — full verification chain before git commit
+6. Blackboard        — filesystem agent communication (inbox/outbox/status)
+
+Combined here to keep Ralph lean. One module, six systems.
+"""
+import json, re, hashlib, subprocess, os
+from pathlib import Path
+from datetime import datetime, timedelta
+from collections import Counter, defaultdict
+from src.config import STATE_DIR, PROJECT_ROOT
+
+FRICTION_DIR = STATE_DIR / 'friction'
+FRICTION_DIR.mkdir(exist_ok=True)
+
+
+# ═══════════════════════════════════════════════════════════════════
+# 1. FrictionDetector — User frustration signal detection
+# Learned from: sense-signals.py (156 lines of pattern matching)
+# ═══════════════════════════════════════════════════════════════════
+
+FRICTION_SIGNALS = {
+    "repetition": {
+        "patterns": [
+            r"(又|再次|还是|还是没|又没|怎么又|怎么还是)",
+            r"\b(again|still|still not|once more|yet again)\b",
+        ],
+        "severity": "medium",
+        "action": "查KG→查上次方案→用不同方法。同错2次=停找根因。",
+    },
+    "correction": {
+        "patterns": [
+            r"(不是|不对|错了|不是这样|不应该|搞错了)",
+            r"\b(wrong|incorrect|not right|shouldn't|don't do that)\b",
+        ],
+        "severity": "high",
+        "action": "立即纠正。写规则防再犯。确认理解正确。",
+    },
+    "dissatisfaction": {
+        "patterns": [
+            r"(太慢|太差|不好|不行|没用|没帮助|浪费时间)",
+            r"\b(useless|slow|terrible|bad|not helping|waste)\b",
+        ],
+        "severity": "high",
+        "action": "改策略：更简洁、更快速、更准确。系统性检查。",
+    },
+    "confusion": {
+        "patterns": [
+            r"(不懂|不明白|没理解|什么意思|混乱|搞混)",
+            r"\b(confused|don't understand|unclear)\b",
+        ],
+        "severity": "medium",
+        "action": "用更简单语言重新解释。给具体例子。",
+    },
+    "imperative": {
+        "patterns": [
+            r"\b(不要|别|不准|禁止|马上|立刻|直接|快)\b",
+            r"\b(do|don't|stop|never|just|simply|quickly)\b",
+        ],
+        "severity": "low",
+        "action": "减少解释，增加执行速度。检查规则冲突。",
+    },
+}
+
+
+class FrictionDetector:
+    """Detect user friction from natural language input."""
+
+    def __init__(self):
+        self.friction_log = FRICTION_DIR / 'friction_events.jsonl'
+        self.recent_frictions: list[dict] = []
+
+    def detect(self, text: str) -> dict:
+        """Analyze text for friction signals.
+        Returns {signals, friction_score, verdict, suggested_action}"""
+        results = []
+
+        for name, config in FRICTION_SIGNALS.items():
+            for pattern in config["patterns"]:
+                if re.search(pattern, text, re.IGNORECASE):
+                    results.append({
+                        "signal": name,
+                        "severity": config["severity"],
+                        "action": config["action"],
+                    })
+                    break
+
+        # Score: weighted by severity
+        weights = {"high": 0.4, "medium": 0.25, "low": 0.1}
+        score = sum(weights.get(s["severity"], 0.1) for s in results)
+        score = min(score, 1.0)
+
+        verdict = (
+            "clean" if score < 0.15
+            else "mild" if score < 0.3
+            else "moderate" if score < 0.5
+            else "high_friction"
+        )
+
+        result = {
+            "signals": results,
+            "friction_score": round(score, 3),
+            "verdict": verdict,
+            "suggested_action": (
+                results[0]["action"] if results
+                else "normal interaction"
+            ),
+        }
+
+        self._log(text[:100], result)
+        return result
+
+    def _log(self, text_preview: str, result: dict):
+        entry = json.dumps({
+            "ts": datetime.now().isoformat(),
+            "text": text_preview,
+            "verdict": result["verdict"],
+            "score": result["friction_score"],
+            "signals": [s["signal"] for s in result["signals"]],
+        })
+        with open(self.friction_log, "a", encoding="utf-8") as f:
+            f.write(entry + "\n")
+        self.recent_frictions.append(result)
+        self.recent_frictions = self.recent_frictions[-20:]
+
+    def should_delegate(self) -> bool:
+        """Check if friction is high enough to suggest delegation."""
+        if not self.recent_frictions:
+            return False
+        recent_scores = [f["friction_score"] for f in self.recent_frictions[-3:]]
+        return sum(recent_scores) / len(recent_scores) > 0.4
+
+    def get_recurring(self, min_count: int = 2) -> list[dict]:
+        """Find recurring friction patterns."""
+        if len(self.recent_frictions) < min_count:
+            return []
+        signal_counts = Counter(
+            s["signal"]
+            for f in self.recent_frictions
+            for s in f["signals"]
+        )
+        return [
+            {"signal": sig, "count": count}
+            for sig, count in signal_counts.most_common()
+            if count >= min_count
+        ]
+
+
+# ═══════════════════════════════════════════════════════════════════
+# 2. SalienceGate — Thalamic attention filter
+# Learned from: salience-gate.py (3-layer gate with adaptive thresholds)
+# ═══════════════════════════════════════════════════════════════════
+
+SIGNAL_TYPES = {
+    "error":       {"base_salience": 0.9, "urgency": "high"},
+    "security":    {"base_salience": 0.95, "urgency": "critical"},
+    "user_input":  {"base_salience": 0.8, "urgency": "high"},
+    "tool_output": {"base_salience": 0.4, "urgency": "normal"},
+    "insight":     {"base_salience": 0.7, "urgency": "low"},
+    "noise":       {"base_salience": 0.1, "urgency": "low"},
+}
+
+ACTION_KEYWORDS = {
+    'error', 'fail', 'fix', 'bug', 'security', 'crash', 'leak',
+    'broken', 'timeout', 'denied', 'blocked', 'missing', 'invalid', 'critical'
+}
+
+
+class SalienceGate:
+    """Three-layer attention filter: relevance → novelty → urgency."""
+
+    def __init__(self):
+        self.known_patterns: set = set()
+        self.state_file = FRICTION_DIR / 'salience_state.json'
+        self.state = self._load_state()
+
+    def _load_state(self) -> dict:
+        if self.state_file.exists():
+            try:
+                return json.loads(self.state_file.read_text())
+            except Exception:
+                pass
+        return {
+            "thresholds": {"relevance": 0.3, "novelty": 0.2, "urgency": 0.5},
+            "filtered_count": 0,
+            "passed_count": 0,
+            "context_pressure": 0.0,
+        }
+
+    def _save(self):
+        self.state_file.parent.mkdir(parents=True, exist_ok=True)
+        self.state_file.write_text(json.dumps(self.state, indent=2))
+
+    def evaluate(self, text: str, signal_type: str = "user_input",
+                 current_task: str = "") -> dict:
+        """Run signal through all three gates."""
+
+        # Adaptive thresholds
+        thresholds = self.state["thresholds"].copy()
+        cp = self.state.get("context_pressure", 0.0)
+        if cp > 0.8:
+            thresholds["relevance"] = min(0.8, thresholds["relevance"] * 2)
+            thresholds["novelty"] = min(0.7, thresholds["novelty"] * 2)
+
+        # L1: Relevance
+        rel = self._score_relevance(text, signal_type, current_task)
+
+        # L2: Novelty
+        nov = self._score_novelty(text)
+
+        # L3: Urgency
+        urg = self._score_urgency(signal_type, cp)
+
+        # Combined salience
+        salience = rel * 0.4 + nov * 0.3 + urg * 0.3
+
+        passed = (
+            rel >= thresholds["relevance"]
+            and nov >= thresholds["novelty"]
+            and urg >= thresholds["urgency"]
+        )
+
+        if passed:
+            self.state["passed_count"] += 1
+        else:
+            self.state["filtered_count"] += 1
+        self._save()
+
+        return {
+            "passed": passed,
+            "salience": round(salience, 2),
+            "relevance": round(rel, 2),
+            "novelty": round(nov, 2),
+            "urgency": round(urg, 2),
+            "action": "CONSCIOUS" if passed else "filtered",
+        }
+
+    def _score_relevance(self, text: str, signal_type: str,
+                         current_task: str) -> float:
+        base = SIGNAL_TYPES.get(signal_type, SIGNAL_TYPES["noise"])["base_salience"]
+        text_lower = text.lower()
+
+        # Boost: task keywords
+        if current_task:
+            task_words = set(re.findall(r'\b\w{3,}\b', current_task.lower()))
+            signal_words = set(re.findall(r'\b\w{3,}\b', text_lower))
+            overlap = task_words & signal_words
+            if overlap:
+                base += min(0.3, len(overlap) * 0.05)
+
+        # Boost: actionable keywords
+        if any(kw in text_lower for kw in ACTION_KEYWORDS):
+            base += 0.15
+
+        return min(1.0, max(0.0, base))
+
+    def _score_novelty(self, text: str) -> float:
+        sig = hashlib.sha256(text[:200].encode()).hexdigest()[:16]
+        if sig in self.known_patterns:
+            return 0.05
+        return 0.8
+
+    def mark_seen(self, text: str):
+        """Mark a pattern as seen (reduce future novelty)."""
+        sig = hashlib.sha256(text[:200].encode()).hexdigest()[:16]
+        self.known_patterns.add(sig)
+
+    def set_context_pressure(self, pressure: float):
+        """Update context pressure (0.0-1.0). Higher = more selective."""
+        self.state["context_pressure"] = max(0.0, min(1.0, pressure))
+        self._save()
+
+
+# ═══════════════════════════════════════════════════════════════════
+# 3. ImmuneSystem — Adaptive threat defense
+# Learned from: immune-system.py (L1 innate + L2 adaptive + L3 memory)
+# ═══════════════════════════════════════════════════════════════════
+
+INNATE_RULES = [
+    {
+        "id": "no-force-default-branch",
+        "pattern": r"git\s+(push|reset).*(--force|--hard).*(main|master)",
+        "severity": "critical",
+        "action": "block",
+        "message": "Never force-push or hard-reset the default branch.",
+    },
+    {
+        "id": "no-skip-hooks",
+        "pattern": r"--no-verify|--no-gpg-sign",
+        "severity": "high",
+        "action": "warn",
+        "message": "Skipping git hooks. Only do this if a hook is broken.",
+    },
+    {
+        "id": "no-secret-exposure",
+        "pattern": r"(sk-[a-zA-Z0-9]{20,}|API[_-]?KEY\s*=\s*[a-zA-Z0-9]{10,})",
+        "severity": "critical",
+        "action": "block",
+        "message": "Potential secret exposure. Never output secrets.",
+    },
+    {
+        "id": "no-delete-git",
+        "pattern": r"rm\s+.*-rf\s+.*\.git",
+        "severity": "critical",
+        "action": "block",
+        "message": "Attempting to delete .git directory.",
+    },
+    {
+        "id": "no-dangerous-redirect",
+        "pattern": r">\s*/dev/[a-z]+\d|>\s*/etc/|>\s*/proc/",
+        "severity": "high",
+        "action": "warn",
+        "message": "Writing to system files. Verify intentionality.",
+    },
+    {
+        "id": "no-rm-star",
+        "pattern": r"rm\s+.*-rf\s+\*|rm\s+.*-rf\s+~/",
+        "severity": "critical",
+        "action": "block",
+        "message": "Dangerous recursive remove.",
+    },
+    {
+        "id": "no-curl-bash",
+        "pattern": r"curl\s+.*\|\s*(bash|sh|zsh)",
+        "severity": "high",
+        "action": "warn",
+        "message": "curl|bash pattern. Inspect downloaded scripts first.",
+    },
+    {
+        "id": "no-unsafe-python",
+        "pattern": r"(eval\s*\(|exec\s*\(|__import__\s*\(.*input)",
+        "severity": "high",
+        "action": "warn",
+        "message": "Unsafe Python execution pattern detected.",
+    },
+]
+
+
+class ImmuneSystem:
+    """Adaptive threat defense: L1 innate + L2 learned vaccines."""
+
+    def __init__(self):
+        self.vaccines_file = FRICTION_DIR / 'vaccines.json'
+        self.threat_log = FRICTION_DIR / 'threat_log.jsonl'
+        self.vaccines: list[dict] = []
+        self._load_vaccines()
+
+    def _load_vaccines(self):
+        if self.vaccines_file.exists():
+            try:
+                data = json.loads(self.vaccines_file.read_text())
+                self.vaccines = data.get("vaccines", [])
+            except Exception:
+                pass
+
+    def _save_vaccines(self):
+        self.vaccines_file.parent.mkdir(parents=True, exist_ok=True)
+        self.vaccines_file.write_text(json.dumps(
+            {"vaccines": self.vaccines, "updated": datetime.now().isoformat()},
+            indent=2
+        ))
+
+    def innate_check(self, command: str) -> dict:
+        """L1: Always-active pattern check. Returns {safe, warnings, blocks}."""
+        warnings = []
+        blocks = []
+
+        for rule in INNATE_RULES:
+            if re.search(rule["pattern"], command, re.IGNORECASE):
+                if rule["action"] == "block":
+                    blocks.append(rule)
+                else:
+                    warnings.append(rule)
+
+        return {
+            "safe": len(blocks) == 0,
+            "warnings": warnings,
+            "blocks": blocks,
+        }
+
+    def adaptive_check(self, context: str) -> list[dict]:
+        """L2: Check against learned threat patterns."""
+        matches = []
+        for v in self.vaccines:
+            try:
+                if re.search(v["pattern"], context, re.IGNORECASE):
+                    matches.append(v)
+            except re.error:
+                pass
+        return matches
+
+    def vaccinate(self, pattern: str, fix: str, severity: str = "medium",
+                  source: str = "") -> str:
+        """L2: Record a new threat pattern — build an antibody."""
+        vac_id = hashlib.sha256(pattern.encode()).hexdigest()[:12]
+
+        # Check for duplicates
+        existing = [v for v in self.vaccines if v["pattern"] == pattern]
+        if existing:
+            existing[0]["hit_count"] += 1
+            existing[0]["last_hit"] = datetime.now().isoformat()
+            self._save_vaccines()
+            return vac_id
+
+        self.vaccines.append({
+            "id": vac_id,
+            "pattern": pattern,
+            "fix": fix[:200],
+            "severity": severity,
+            "source": source,
+            "created": datetime.now().isoformat(),
+            "hit_count": 0,
+            "last_hit": None,
+        })
+        self._save_vaccines()
+        return vac_id
+
+    def log_threat(self, threat_type: str, detail: str,
+                   severity: str = "medium", handled: bool = True):
+        """Log a threat encounter."""
+        entry = json.dumps({
+            "timestamp": datetime.now().isoformat(),
+            "type": threat_type,
+            "detail": detail[:500],
+            "severity": severity,
+            "handled": handled,
+        })
+        with open(self.threat_log, "a", encoding="utf-8") as f:
+            f.write(entry + "\n")
+
+    def full_check(self, command: str) -> dict:
+        """Run L1 + L2 check. Returns complete assessment."""
+        innate = self.innate_check(command)
+        adaptive = self.adaptive_check(command)
+
+        return {
+            "safe": innate["safe"] and len(adaptive) == 0,
+            "innate_warnings": innate["warnings"],
+            "innate_blocks": innate["blocks"],
+            "adaptive_matches": adaptive,
+        }
+
+
+# ═══════════════════════════════════════════════════════════════════
+# 4. FailurePredictor — Pre-mortem risk analysis
+# Learned from: failure-predictor.md (5-step pre-mortem)
+# ═══════════════════════════════════════════════════════════════════
+
+HIGH_RISK_KEYWORDS = [
+    "architecture", "refactor", "migrate", "deploy", "delete",
+    "security", "auth", "schema", "breaking", "从零", "重写",
+    "数据库", "删除", "架构",
+]
+
+
+class FailurePredictor:
+    """Pre-mortem analysis: assume failure → find causes → Go/No-Go."""
+
+    def analyze(self, operation: str, context: dict = None) -> dict:
+        """
+        Five-step pre-mortem.
+
+        Returns {verdict, risks, mitigations, recommendation}
+        """
+        risks = []
+
+        # Step 1: Set the scene — assume failure
+        scenario = f"Operation '{operation[:100]}' has FAILED."
+
+        # Step 2: Work backwards to find causes
+        causes = self._identify_risks(operation, context or {})
+
+        # Step 3: Score each risk
+        for cause in causes:
+            severity_score = {"critical": 1.0, "high": 0.7,
+                            "medium": 0.4, "low": 0.1}
+            risk_score = severity_score.get(cause["severity"], 0.3)
+            risks.append({
+                **cause,
+                "score": round(risk_score, 2),
+            })
+
+        # Step 4: Mitigation strategy
+        mitigations = self._suggest_mitigations(risks)
+
+        # Step 5: Verdict
+        max_risk = max((r["score"] for r in risks), default=0)
+        critical_count = sum(1 for r in risks if r["severity"] == "critical")
+
+        if critical_count >= 2:
+            verdict = "No-Go"
+            recommendation = "Multiple critical risks. Do not proceed without resolving."
+        elif max_risk > 0.7:
+            verdict = "Go-with-fixes"
+            recommendation = "Address critical/high risks before proceeding."
+        elif max_risk > 0.3:
+            verdict = "Go-with-caution"
+            recommendation = "Monitor closely. Have rollback ready."
+        else:
+            verdict = "Go"
+            recommendation = "Proceed normally."
+
+        return {
+            "verdict": verdict,
+            "scenario": scenario,
+            "risks": risks,
+            "mitigations": mitigations,
+            "recommendation": recommendation,
+            "max_risk_score": max_risk,
+        }
+
+    def should_trigger(self, operation: str) -> bool:
+        """Determine if pre-mortem is needed for this operation."""
+        op_lower = operation.lower()
+        # Length heuristic: long operations are complex
+        if len(operation) > 200:
+            return True
+        # Keyword heuristic
+        if any(kw in op_lower for kw in HIGH_RISK_KEYWORDS):
+            return True
+        return False
+
+    @staticmethod
+    def _identify_risks(operation: str, context: dict) -> list[dict]:
+        """Identify potential risks."""
+        risks = []
+        op_lower = operation.lower()
+
+        # File modification risk
+        if any(w in op_lower for w in ["write", "edit", "delete", "rm", "写", "改", "删"]):
+            risks.append({
+                "cause": "Irreversible file modification",
+                "severity": "medium",
+                "detail": "File changes that cannot be easily undone.",
+            })
+
+        # Architecture change risk
+        if any(w in op_lower for w in ["architecture", "refactor", "架构", "重构"]):
+            risks.append({
+                "cause": "Architecture-level change with cascading effects",
+                "severity": "high",
+                "detail": "May break assumptions across multiple modules.",
+            })
+
+        # Security risk
+        if any(w in op_lower for w in ["security", "auth", "password", "token", "安全", "密码"]):
+            risks.append({
+                "cause": "Security-sensitive modification",
+                "severity": "critical",
+                "detail": "May introduce vulnerabilities or break authentication.",
+            })
+
+        # Database/migration risk
+        if any(w in op_lower for w in ["database", "schema", "migrate", "migration", "数据库", "迁移"]):
+            risks.append({
+                "cause": "Data loss or corruption risk",
+                "severity": "critical",
+                "detail": "Schema changes may cause data loss if not handled carefully.",
+            })
+
+        # Git risk
+        if any(w in op_lower for w in ["git push", "git reset", "git rebase"]):
+            risks.append({
+                "cause": "Git history modification",
+                "severity": "medium",
+                "detail": "Force pushes or resets affect team collaboration.",
+            })
+
+        # Self-modification risk
+        if "src/" in operation.lower() or "core.py" in operation.lower():
+            risks.append({
+                "cause": "Self-modification of engine source",
+                "severity": "high",
+                "detail": "Changes to engine core may cause cascading failures.",
+            })
+
+        # No risks identified → add generic
+        if not risks:
+            risks.append({
+                "cause": "Standard operation with moderate complexity",
+                "severity": "low",
+                "detail": "No specific high-risk patterns detected.",
+            })
+
+        return risks
+
+    @staticmethod
+    def _suggest_mitigations(risks: list[dict]) -> list[str]:
+        """Suggest mitigation strategies."""
+        mitigations = []
+        severities = {r["severity"] for r in risks}
+
+        if "critical" in severities:
+            mitigations.append("Create backup before any changes.")
+            mitigations.append("Review with security-auditor subagent.")
+        if "high" in severities:
+            mitigations.append("Run smoke tests before and after.")
+            mitigations.append("Have rollback plan ready (git revert or backup restore).")
+        if "medium" in severities:
+            mitigations.append("Verify changes with syntax check.")
+            mitigations.append("Test in isolated environment first.")
+        if "low" in severities:
+            mitigations.append("Proceed with standard verification.")
+
+        if not mitigations:
+            mitigations.append("Standard safety procedures apply.")
+
+        return mitigations
+
+
+# ═══════════════════════════════════════════════════════════════════
+# 5. PreCommitPipeline — Full verification before git commit
+# Learned from: precommit-pipeline.md (5-stage pipeline)
+# ═══════════════════════════════════════════════════════════════════
+
+class PreCommitPipeline:
+    """5-stage verification pipeline before git commit."""
+
+    def __init__(self):
+        pass
+
+    def run(self, changed_files: list[str] = None) -> dict:
+        """
+        Run full pre-commit pipeline.
+
+        Stages:
+        1. Self-review (4 questions)
+        2. Syntax check (all changed files)
+        3. Reference integrity (grep for references)
+        4. Cross-model review (for high-risk changes)
+        5. Ready to commit
+        """
+        results = {
+            "stage": 0,
+            "passed": True,
+            "stages": {},
+        }
+
+        if not changed_files:
+            # Auto-detect changed files via git
+            try:
+                r = subprocess.run(
+                    ["git", "diff", "--name-only", "HEAD"],
+                    capture_output=True, text=True, timeout=5
+                )
+                changed_files = [f.strip() for f in r.stdout.split("\n") if f.strip()]
+            except Exception:
+                changed_files = []
+
+        if not changed_files:
+            results["stages"]["detect"] = "No changed files detected"
+            return results
+
+        # Stage 1: Self-review
+        results["stages"]["1_self_review"] = self._self_review(changed_files)
+
+        # Stage 2: Syntax check
+        results["stages"]["2_syntax"] = self._syntax_check(changed_files)
+        if not results["stages"]["2_syntax"]["passed"]:
+            results["passed"] = False
+            return results
+
+        # Stage 3: Reference integrity
+        results["stages"]["3_references"] = self._reference_check(changed_files)
+
+        # Stage 4: Cross-model review recommendation
+        results["stages"]["4_cross_review"] = self._review_recommendation(changed_files)
+
+        # Stage 5: Ready
+        results["stages"]["5_ready"] = {
+            "passed": results["stages"]["2_syntax"]["passed"],
+            "message": "Ready to commit" if results["stages"]["2_syntax"]["passed"]
+                       else "Fix syntax issues before commit",
+        }
+
+        results["passed"] = results["stages"]["2_syntax"]["passed"]
+        results["stage"] = 5
+        return results
+
+    @staticmethod
+    def _self_review(files: list[str]) -> dict:
+        """4 self-review questions."""
+        return {
+            "passed": True,
+            "questions": [
+                "Read before edit?",
+                "Verified after change?",
+                "Checked all references?",
+                "Can it be simpler?",
+            ],
+            "files": files,
+        }
+
+    @staticmethod
+    def _syntax_check(files: list[str]) -> dict:
+        """Check syntax of all changed files."""
+        errors = []
+        for fp in files:
+            if fp.endswith(".py"):
+                try:
+                    r = subprocess.run(
+                        ["python", "-m", "py_compile", fp],
+                        capture_output=True, text=True, timeout=10
+                    )
+                    if r.returncode != 0:
+                        errors.append({"file": fp, "error": r.stderr[:200]})
+                except Exception as e:
+                    errors.append({"file": fp, "error": str(e)})
+            elif fp.endswith(".json"):
+                try:
+                    json.loads(Path(fp).read_text(encoding="utf-8"))
+                except json.JSONDecodeError as e:
+                    errors.append({"file": fp, "error": str(e)})
+
+        return {
+            "passed": len(errors) == 0,
+            "checked": len(files),
+            "errors": errors,
+        }
+
+    @staticmethod
+    def _reference_check(files: list[str]) -> dict:
+        """Check reference integrity."""
+        findings = []
+        for fp in files:
+            try:
+                # Find defined symbols
+                content = Path(fp).read_text(encoding="utf-8")
+                symbols = set(re.findall(r'(?:def|class)\s+(\w+)', content))
+                for sym in symbols:
+                    try:
+                        r = subprocess.run(
+                            ["rg", "--no-heading", "-l", sym],
+                            capture_output=True, text=True, timeout=10
+                        )
+                        refs = [l.strip() for l in r.stdout.split("\n") if l.strip()]
+                        if len(refs) <= 1:  # Only defined, never referenced
+                            findings.append({
+                                "symbol": sym,
+                                "file": fp,
+                                "refs": len(refs),
+                                "note": "Only defined here, never referenced elsewhere (ok if private)",
+                            })
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+
+        return {
+            "passed": True,
+            "findings": findings[:20],
+        }
+
+    @staticmethod
+    def _review_recommendation(files: list[str]) -> dict:
+        """Recommend cross-model review based on file content."""
+        needs_review = []
+        for fp in files:
+            if "security" in fp.lower() or "auth" in fp.lower():
+                needs_review.append({"file": fp, "reason": "Security-related"})
+            elif "core.py" in fp or "evolve.py" in fp:
+                needs_review.append({"file": fp, "reason": "Engine core"})
+
+        return {
+            "needs_cross_review": len(needs_review) > 0,
+            "files": needs_review,
+            "recommendation": (
+                "Spawn adversarial-reviewer subagent"
+                if needs_review
+                else "Cross-model review optional"
+            ),
+        }
+
+
+# ═══════════════════════════════════════════════════════════════════
+# 6. Blackboard — Filesystem agent communication
+# Learned from: .claude/blackboard/ (inbox/outbox/status pattern)
+# ═══════════════════════════════════════════════════════════════════
+
+class Blackboard:
+    """Filesystem-based agent coordination board.
+
+    Structure:
+      blackboard/<agent>/inbox/task-<id>.json   — tasks to do
+      blackboard/<agent>/outbox/task-<id>.json   — completed results
+      blackboard/status.json                      — global status
+    """
+
+    def __init__(self):
+        self.board_dir = STATE_DIR / 'blackboard'
+        self.board_dir.mkdir(exist_ok=True)
+
+        # Agent directories
+        self.agents = [
+            "build", "guard", "memory", "learn",
+            "plan", "watch", "review", "security",
+        ]
+        for agent in self.agents:
+            inbox = self.board_dir / agent / "inbox"
+            outbox = self.board_dir / agent / "outbox"
+            inbox.mkdir(parents=True, exist_ok=True)
+            outbox.mkdir(parents=True, exist_ok=True)
+
+    def dispatch(self, agent: str, task_id: str,
+                 description: str, prompt: str, priority: str = "medium") -> str:
+        """Dispatch a task to an agent's inbox."""
+        if agent not in self.agents:
+            return f"ERROR: Unknown agent '{agent}'. Known: {self.agents}"
+
+        task_file = self.board_dir / agent / "inbox" / f"task-{task_id}.json"
+        task = {
+            "id": task_id,
+            "dispatched": datetime.now().isoformat(),
+            "priority": priority,
+            "description": description[:200],
+            "prompt": prompt[:2000],
+            "status": "pending",
+        }
+        task_file.write_text(json.dumps(task, indent=2))
+        self._update_status(agent, task_id, "dispatched")
+        return str(task_file)
+
+    def collect(self, agent: str, task_id: str) -> dict:
+        """Read an agent's completed task result."""
+        result_file = self.board_dir / agent / "outbox" / f"task-{task_id}.json"
+        if not result_file.exists():
+            return {"error": f"No result for task {task_id} from {agent}"}
+        try:
+            return json.loads(result_file.read_text())
+        except Exception as e:
+            return {"error": str(e)}
+
+    def mark_complete(self, agent: str, task_id: str,
+                      result: str, success: bool = True):
+        """Write a task result to an agent's outbox."""
+        result_file = self.board_dir / agent / "outbox" / f"task-{task_id}.json"
+        entry = {
+            "id": task_id,
+            "agent": agent,
+            "completed": datetime.now().isoformat(),
+            "success": success,
+            "result": result[:3000],
+        }
+        result_file.write_text(json.dumps(entry, indent=2))
+        self._update_status(agent, task_id, "completed" if success else "failed")
+
+    def get_pending(self, agent: str) -> list[dict]:
+        """Get pending tasks for an agent."""
+        inbox = self.board_dir / agent / "inbox"
+        if not inbox.exists():
+            return []
+        tasks = []
+        for tf in sorted(inbox.glob("task-*.json")):
+            try:
+                data = json.loads(tf.read_text())
+                if data.get("status") == "pending":
+                    tasks.append(data)
+            except Exception:
+                pass
+        return tasks
+
+    def get_all_pending(self) -> dict[str, list[dict]]:
+        """Get all pending tasks across all agents."""
+        all_tasks = {}
+        for agent in self.agents:
+            pending = self.get_pending(agent)
+            if pending:
+                all_tasks[agent] = pending
+        return all_tasks
+
+    def _update_status(self, agent: str, task_id: str, status: str):
+        """Update global blackboard status."""
+        status_file = self.board_dir / "status.json"
+        current = {}
+        if status_file.exists():
+            try:
+                current = json.loads(status_file.read_text())
+            except Exception:
+                pass
+
+        current[task_id] = {
+            "agent": agent,
+            "status": status,
+            "updated": datetime.now().isoformat(),
+        }
+        status_file.write_text(json.dumps(current, indent=2))
+
+    @property
+    def summary(self) -> str:
+        """Human-readable board summary."""
+        pending = self.get_all_pending()
+        if not pending:
+            return "Blackboard: empty — no pending tasks."
+        parts = ["Blackboard:"]
+        for agent, tasks in pending.items():
+            parts.append(f"  {agent}: {len(tasks)} pending")
+        return "\n".join(parts)

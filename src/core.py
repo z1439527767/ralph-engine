@@ -42,6 +42,18 @@ from src.knowledge import KnowledgeGraph
 # ═══ Self-Test ═══
 from src.selftest import TestRunner
 
+# ═══ Friction & Defense (from Claude Code framework) ═══
+from src.friction import (
+    FrictionDetector, SalienceGate, ImmuneSystem,
+    FailurePredictor, PreCommitPipeline, Blackboard
+)
+
+# ═══ Memory & Autonomy & Efficiency ═══
+from src.consolidator import MemoryConsolidator
+from src.autonomy import PriorityQueue, HebbianRouter, AnomalyDetector, SelfGovernor
+from src.efficiency import TokenBudget, ContextCache, ContextOptimizer, CostOptimizer
+from src.lsp import SymbolIndex
+
 # ═══ Enforcement ═══
 from src.enforce.gates import PreGate, PostGate, GateResult
 from src.enforce.verify import AutoVerify
@@ -55,8 +67,24 @@ from src.tools.web import web_search, web_fetch
 # Tool Execution
 # ═══════════════════════════════════════════════════════════════════
 
-def execute_tool(tool_name: str, tool_input: dict) -> str:
-    """Execute a tool. Returns result string."""
+def execute_tool(tool_name: str, tool_input: dict, cache: 'ContextCache' = None) -> str:
+    """Execute a tool. Returns result string. Uses cache if provided."""
+    # Check cache for read-only tools
+    if cache and tool_name in ('Read', 'Glob', 'Grep'):
+        cached = cache.get(tool_name, tool_input)
+        if cached is not None:
+            return cached
+
+    result = _execute_tool_inner(tool_name, tool_input)
+
+    # Cache write-through
+    if cache and tool_name in ('Read', 'Glob', 'Grep') and not result.startswith('ERROR:'):
+        cache.set(tool_name, tool_input, result)
+
+    return result
+
+
+def _execute_tool_inner(tool_name: str, tool_input: dict) -> str:
     try:
         if tool_name == 'Read':
             fp = tool_input['file_path']
@@ -90,7 +118,7 @@ def execute_tool(tool_name: str, tool_input: dict) -> str:
                 subprocess.run(['git', 'add', str(fp)], capture_output=True, timeout=5)
             except Exception:
                 pass
-            return execute_tool('Edit', tool_input)
+            return execute_tool('Edit', tool_input, cache=None)
 
         elif tool_name == 'Bash':
             r = subprocess.run(tool_input['command'], shell=True,
@@ -286,6 +314,26 @@ class Ralph:
         self.kg = KnowledgeGraph()
         self.tester = TestRunner()
 
+        # P2+: Friction, Salience, Immune, Blackboard, PreMortem, PreCommit
+        self.friction = FrictionDetector()
+        self.salience = SalienceGate()
+        self.immune = ImmuneSystem()
+        self.blackboard = Blackboard()
+        self.premortem = FailurePredictor()
+        self.precommit = PreCommitPipeline()
+
+        # Memory & Autonomy & Efficiency & LSP
+        self.consolidator = MemoryConsolidator()
+        self.task_queue = PriorityQueue()
+        self.hebbian = HebbianRouter()
+        self.anomaly_detector = AnomalyDetector()
+        self.governor = SelfGovernor()
+        self.token_budget = TokenBudget()
+        self.context_cache = ContextCache()
+        self.context_optimizer = ContextOptimizer()
+        self.cost_optimizer = CostOptimizer()
+        self.symbols = SymbolIndex()
+
         # Enforcement
         self.pregate = PreGate()
         self.postgate = PostGate()
@@ -321,6 +369,29 @@ class Ralph:
         """Build enriched context with brain/memory/language signals."""
         ctx_parts = []
 
+        # Friction detection first (from Claude Code sense-signals)
+        friction_result = self.friction.detect(user_input)
+        if friction_result["verdict"] != "clean":
+            ctx_parts.append(
+                f"[friction: {friction_result['verdict']} "
+                f"({friction_result['friction_score']:.2f}) "
+                f"→ {friction_result['suggested_action'][:100]}]"
+            )
+            # Recurring friction → suggest delegation
+            if self.friction.should_delegate():
+                ctx_parts.append(
+                    "[friction: high recurring friction — consider delegating to subagent]"
+                )
+
+        # Salience gate
+        salience_result = self.salience.evaluate(user_input)
+        if not salience_result["passed"]:
+            ctx_parts.append(
+                f"[salience: filtered — "
+                f"rel={salience_result['relevance']:.2f} "
+                f"nov={salience_result['novelty']:.2f}]"
+            )
+
         # Emotion detection
         emotion = detect_emotion(user_input)
         if emotion != 'FLOW':
@@ -334,12 +405,23 @@ class Ralph:
         # Interoception state
         istate = self.intero.state
         if istate['stress'] > 0.5:
-            ctx_parts.append(f"[intero: stress={istate['stress']}, energy={istate['energy']}]")
+            ctx_parts.append(
+                f"[intero: stress={istate['stress']}, "
+                f"energy={istate['energy']}]"
+            )
 
         # Compliance audit
         violations = self.compliance.audit()
         if violations:
-            ctx_parts.append("[compliance] " + ' | '.join(violations[:3]))
+            ctx_parts.append(
+                "[compliance] " + ' | '.join(violations[:3])
+            )
+
+        # Blackboard pending
+        pending = self.blackboard.get_all_pending()
+        if pending:
+            total = sum(len(t) for t in pending.values())
+            ctx_parts.append(f"[blackboard: {total} pending tasks]")
 
         return '\n'.join(ctx_parts) if ctx_parts else ''
 
@@ -417,9 +499,9 @@ class Ralph:
                 # ── PRE-GATE ──
                 gate_result = self.pregate.check(tn, ti)
                 if not gate_result.allowed:
-                    print(f"\n{C}│{R} ⛔ GATE: {gate_result.reason}")
+                    print(f"\n{C}│{R} GATE: {gate_result.reason}")
                     if gate_result.action_required:
-                        print(f"{C}│{R}    → {gate_result.action_required}")
+                        print(f"{C}│{R}    -> {gate_result.action_required}")
                     self.messages.append({
                         "role": "tool",
                         "tool_call_id": tc['id'],
@@ -428,9 +510,50 @@ class Ralph:
                     self.intero.record_event('gate_block', gate_result.reason)
                     continue
 
+                # ── IMMUNE CHECK (Bash only) ──
+                if tn == 'Bash':
+                    cmd = ti.get('command', '')
+                    immune_result = self.immune.full_check(cmd)
+                    if not immune_result["safe"]:
+                        blocks = immune_result["innate_blocks"]
+                        if blocks:
+                            print(f"\n{C}│{R} IMMUNE BLOCK: {blocks[0]['message']}")
+                            self.messages.append({
+                                "role": "tool",
+                                "tool_call_id": tc['id'],
+                                "content": f"IMMUNE-BLOCKED: {blocks[0]['message']}"
+                            })
+                            self.immune.log_threat(
+                                blocks[0]["id"], cmd,
+                                blocks[0]["severity"], handled=True
+                            )
+                            continue
+                        # Warnings
+                        for w in immune_result["innate_warnings"]:
+                            print(f"\n{C}│{R} IMMUNE: {w['message']}")
+                        for m in immune_result["adaptive_matches"]:
+                            print(f"\n{C}│{R} IMMUNE: Known threat '{m['id']}' "
+                                  f"— fix: {m['fix'][:80]}")
+
+                # ── PRE-MORTEM for high-risk operations ──
+                if (tn in ('Edit', 'Write', 'SafeEdit')
+                        and self.premortem.should_trigger(
+                            f"{tn} {ti.get('file_path','')} "
+                            f"{ti.get('old_string','')[:100]}"
+                        )):
+                    pm = self.premortem.analyze(
+                        f"{tn}: {ti.get('file_path', '')}",
+                        ti
+                    )
+                    if pm["verdict"] in ("No-Go", "Go-with-fixes"):
+                        print(
+                            f"\n{C}│{R} PRE-MORTEM: {pm['verdict']} — "
+                            f"{pm['recommendation'][:120]}"
+                        )
+
                 # ── EXECUTE ──
                 start = time.time()
-                result = execute_tool(tn, ti)
+                result = execute_tool(tn, ti, cache=self.context_cache)
                 elapsed = time.time() - start
 
                 # ── Self-heal on error ──
@@ -550,6 +673,15 @@ class Ralph:
             print("  /health     — health check")
             print("  /kg         — knowledge graph stats")
             print("  /test       — run self-tests")
+            print("  /friction   — friction signal analysis")
+            print("  /immune     — immune system status")
+            print("  /board      — blackboard status")
+            print("  /precommit  — pre-commit pipeline")
+            print("  /memory     — memory layer stats")
+            print("  /lsp        — symbol index stats")
+            print("  /cache      — context cache stats")
+            print("  /budget     — token budget status")
+            print("  /govern     — self-governance status")
             print("  /reset      — reset session")
             print("  /quit       — exit")
 
@@ -656,7 +788,77 @@ class Ralph:
                 l = last['last']
                 print(f"  Last run: {l['passed_count']}/{l['total']} passed")
 
-        elif c == '/reset':
+        elif c == '/friction':
+            recurring = self.friction.get_recurring(2)
+            if recurring:
+                print(f"  Recurring friction signals:")
+                for r in recurring:
+                    print(f"    {r['signal']}: {r['count']}x")
+            else:
+                print(f"  No recurring friction patterns.")
+            recent = self.friction.recent_frictions[-3:]
+            if recent:
+                print(f"  Recent friction scores:")
+                for r in recent:
+                    print(f"    {r['verdict']} ({r['friction_score']:.2f})")
+
+        elif c == '/immune':
+            vaccines = self.immune.vaccines
+            print(f"  Vaccines: {len(vaccines)} learned threat patterns")
+            for v in vaccines[-5:]:
+                print(f"    [{v['severity']}] {v['pattern'][:60]} "
+                      f"(hits: {v.get('hit_count', 0)})")
+
+        elif c == '/board':
+            print(f"  {self.blackboard.summary}")
+            all_pending = self.blackboard.get_all_pending()
+            if all_pending:
+                for agent, tasks in all_pending.items():
+                    for t in tasks[:3]:
+                        print(f"    [{agent}] {t.get('description', '?')[:80]}")
+
+        elif c == '/memory':
+            s = self.consolidator.stats
+            print(f"  Memory layers:")
+            for layer, ldata in s.items():
+                print(f"    {layer}: {ldata['entries']} entries "
+                      f"(retention: {ldata['retention_days']}d)")
+
+        elif c == '/lsp':
+            if self.symbols._built is None:
+                print("  Building symbol index (first run)...")
+                count = self.symbols.build()
+                print(f"  Indexed {count} symbols")
+            else:
+                s = self.symbols.stats
+                print(f"  Symbols: {s['total_symbols']} total, "
+                      f"{s['unique_names']} unique names")
+                print(f"  Files indexed: {s['files_indexed']}")
+                print(f"  Cross-refs: {s['cross_refs_total']}")
+                print(f"  Orphans: {s['orphans']}")
+                print(f"  Broken links: {s['broken_links']}")
+                hubs = self.symbols.most_referenced(5)
+                if hubs:
+                    print(f"  Top hubs:")
+                    for h in hubs:
+                        print(f"    {h['name']}: {h['ref_count']} refs")
+
+        elif c == '/cache':
+            s = self.context_cache.stats
+            print(f"  Cache: {s['size']}/{s['max_size']} entries")
+            print(f"  Hit rate: {s['hit_rate']:.0%} "
+                  f"({s['hits']} hits / {s['misses']} misses)")
+
+        elif c == '/budget':
+            print(f"  {self.token_budget.summary}")
+
+        elif c == '/govern':
+            print(f"  {self.governor.summary}")
+            cycle = self.governor.cycle()
+            print(f"  Last cycle #{self.governor.cycle_count}: "
+                  f"score={self.governor.last_score} "
+                  f"streak={self.governor.streak}")
+            print(f"  Next: {cycle['next_action'][:120]}")
             self.messages = [self.messages[0]]  # Keep system prompt
             self.pregate.reset()
             self.turn_count = 0
