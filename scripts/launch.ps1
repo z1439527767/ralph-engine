@@ -15,8 +15,9 @@ if ($Fast) { $env:RALPH_MODEL = "deepseek-v4-flash" }
 $py = if (Get-Command python -ErrorAction SilentlyContinue) { "python" } else { "python3" }
 Write-Output "Ralph Engine"
 
-# Launch
-Set-Location $PSScriptRoot
+# Launch — navigate to project root (parent of scripts/)
+$projectRoot = Split-Path $PSScriptRoot -Parent
+Set-Location $projectRoot
 if ($Build) { & $py -c "from src.tools.parallel import FileIndex; idx = FileIndex(); print(f'Indexed {idx.build()} files')" }
 if ($Task) { & $py ralph.py $Task }
 elseif ($Resume) { & $py ralph.py --resume }

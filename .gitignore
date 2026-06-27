@@ -1,9 +1,37 @@
+# Ralph Engine runtime state
 .ralph/
+
+# Python
 __pycache__/
 *.pyc
+*.pyo
+*.egg-info/
+dist/
+build/
+.eggs/
+
+# Temp / generated
 *.dis
 *.bak
-.env
+*.tmp
 dis_output.txt
 decompile_script.py
 dis_script.py
+
+# Environment
+.env
+.venv/
+venv/
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+Thumbs.db
+.DS_Store
+
+# Test artifacts
+.pytest_cache/
+.coverage
+htmlcov/

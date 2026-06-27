@@ -134,10 +134,18 @@ Architect, Searcher, Implementer, Reviewer, Tester, Optimizer, Security Auditor,
 
 ```
 ralph.py              # Entry point
-launch.bat / .ps1     # Windows launchers
-CLAUDE.md             # AI guidance for this project
-CONVENTIONS.md        # Coding standards
-pyproject.toml        # Package configuration
+scripts/
+├── launch.bat        # Windows double-click launcher
+└── launch.ps1        # PowerShell launcher
+docs/
+├── CLAUDE.md         # AI guidance for this project
+├── CONVENTIONS.md    # Coding standards
+├── architecture.md   # Architecture deep-dive
+└── api.md            # Full API reference
+tests/
+├── conftest.py       # Pytest fixtures
+├── test_smoke.py     # 7 fast smoke tests
+└── test_integrity.py # 10 subsystem integrity tests
 src/
 ├── core.py           # Central hub — all module integration
 ├── config.py         # Configuration — multi-backend
