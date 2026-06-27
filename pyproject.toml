@@ -1,0 +1,43 @@
+[project]
+name = "ralph-engine"
+version = "1.0.0"
+description = "Deterministic self-evolving AI coding agent — not prompts, code."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+authors = [{ name = "Ralph Engine" }]
+keywords = ["ai", "coding-agent", "self-evolution", "enforcement", "llm"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Code Assistants",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+
+[project.scripts]
+ralph = "ralph:main"
+
+[project.urls]
+Homepage = "https://github.com/ralph-engine/ralph"
+Documentation = "https://github.com/ralph-engine/ralph#readme"
+
+[tool.pytest.ini_options]
+testpaths = ["src"]
+python_files = ["selftest.py"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I"]
+ignore = ["E501"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = false
+ignore_missing_imports = true
