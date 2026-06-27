@@ -1,0 +1,2 @@
+# Ralph Engine — no heavy dependencies. stdlib wherever possible.
+# LLM API calls use urllib (no SDK dependency).

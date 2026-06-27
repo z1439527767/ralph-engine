@@ -1,0 +1,9 @@
+.ralph/
+__pycache__/
+*.pyc
+*.dis
+*.bak
+.env
+dis_output.txt
+decompile_script.py
+dis_script.py
