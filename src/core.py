@@ -267,23 +267,38 @@ def _execute_tool_inner(tool_name: str, tool_input: dict) -> str:
                                 if not has_stdout_guard or not has_stderr_guard:
                                     return 'ERROR: unsafe output attr concat (guard both stdout AND stderr with or "")'
                     # Pattern C: subprocess.run with text=True missing encoding=
-                    # Skip self-check / string-literal lines that talk about
-                    # this very pattern (descriptions, docstrings, error messages).
+                    # Multi-line aware (2025 fix): 18 of 50 calls span multiple
+                    # lines. Collect full calls before checking, not blind
+                    # single-line substring match.
+                    in_call = False
+                    call_start = 0
+                    call_parts = []
                     for i, line in enumerate(code_lines):
-                        if 'subprocess.run' in line and 'text=True' in line:
-                            if 'encoding=' not in line:
-                                # Skip if subprocess.run appears as a quoted literal
-                                # (e.g. "'subprocess.run'", '"subprocess.run"')
-                                if ("'subprocess.run'" in line or '"subprocess.run"' in line):
-                                    continue
-                                # Skip if subprocess.run appears without opening paren
-                                # — it's a string literal, not a real function call
-                                if 'subprocess.run(' not in line:
-                                    continue
-                                # Skip self-scan lines: the detection code itself
-                                if 'missing encoding=' in line:
-                                    continue
-                                return f'ERROR: subprocess.run text=True missing encoding= at line {i+1}'
+                        if 'subprocess.run(' in line:
+                            # Skip quoted literals and self-scan lines
+                            if ("'subprocess.run'" in line or '"subprocess.run"' in line):
+                                continue
+                            if 'missing encoding=' in line:
+                                continue
+                            in_call = True
+                            call_start = i
+                            call_parts = [line]
+                            depth = line.count('(') - line.count(')')
+                            if depth <= 0:
+                                in_call = False
+                                full = '\n'.join(call_parts)
+                                if 'text=True' in full and 'encoding=' not in full:
+                                    return (f'ERROR: subprocess.run text=True '
+                                            f'missing encoding= at line {call_start+1}')
+                        elif in_call:
+                            call_parts.append(line)
+                            depth += line.count('(') - line.count(')')
+                            if depth <= 0:
+                                in_call = False
+                                full = '\n'.join(call_parts)
+                                if 'text=True' in full and 'encoding=' not in full:
+                                    return (f'ERROR: subprocess.run text=True '
+                                            f'missing encoding= at line {call_start+1}')
                     return "OK: Python syntax valid"
                 elif fp.endswith('.ps1'):
                     r = subprocess.run(['pwsh', '-NoProfile', '-Command',
@@ -858,7 +873,9 @@ class Ralph:
                     try:
                         from src.enforce.consequence import record as cons_record
                         cons_record("pregate", tn, gate_result.reason,
-                                    ti.get('file_path', ''), "blocked")
+                                    ti.get('file_path', ''),
+                                    "blocked",
+                                    command=ti.get('command', ''))
                     except Exception:
                         pass
                     continue
