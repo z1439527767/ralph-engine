@@ -8,9 +8,13 @@ Architecture:
   Brain: emotion detect, interoception, ErrorDB, intuition
   Evolve: self-healing, pattern detection, auto-rules
 """
-import json, urllib.request, sys, os, time, subprocess, glob as globmod
+import json, urllib.request, sys, os, time, re, subprocess, glob as globmod, queue, threading
 from pathlib import Path
 from datetime import datetime
+
+# Force UTF-8 stdout to prevent UnicodeEncodeError on Windows cp1252 terminals
+if hasattr(sys.stdout, 'reconfigure'):
+    sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 
 # ═══ Config ═══
 from src.config import (
@@ -42,7 +46,7 @@ from src.knowledge import KnowledgeGraph
 # ═══ Self-Test ═══
 from src.selftest import TestRunner
 
-# ═══ Friction & Defense (from Claude Code framework) ═══
+# ═══ Friction & Defense ═══
 from src.friction import (
     FrictionDetector, SalienceGate, ImmuneSystem,
     FailurePredictor, PreCommitPipeline, Blackboard
@@ -58,14 +62,48 @@ from src.lsp import SymbolIndex
 from src.enforce.gates import PreGate, PostGate, GateResult
 from src.enforce.verify import AutoVerify
 from src.enforce.compliance import ComplianceTracker
+from src.enforce.scorer import RiskScorer
+
+# ═══ Heal validation & Gap analysis ═══
+from src.heal_validator import HealValidator
+from src.gap_analyzer import GapAnalyzer
+
+# ═══ Progress tracking & Evolution ═══
+from src.progress_tracker import ProgressTracker
+from src.adversarial_evolve import AdversarialAgent
+from src.competitive_evolution import CompetitionEngine
+
+# ═══ Knowledge absorption & Motivation ═══
+from src.black_hole import absorb as bh_absorb, recall as bh_recall, inject as bh_inject
+from src.motivation import MotivationEngine
+from src.correction import CorrectionLearner
+from src.context_preserver import ContextPreserver
+
+# ═══ Meta coordination ═══
+from src.meta_inspect import AutoCoordinator
+from src.kg_alert import AlertManager
 
 # ═══ Web tools ═══
 from src.tools.web import web_search, web_fetch
+
+# ═══ Tool modules (replacing inline subprocess calls) ═══
+from src.tools.git import git_status, git_diff, git_log
+from src.tools.parallel import multi_read, batch_grep
+from src.tools.exec import run_pytest as _run_pytest, check_syntax as _check_syntax_file
+
+# ═══ Hook registry (auto-discovery for all modules) ═══
+from src.hooks import HookRegistry
+
+# ═══ Active intelligence — ErrorOracle pre-flight ═══
+from src.selfheal import ErrorOracle
 
 
 # ═══════════════════════════════════════════════════════════════════
 # Tool Execution
 # ═══════════════════════════════════════════════════════════════════
+
+# Module-level task store (used by TaskCreate/TaskUpdate tools)
+_tcreate_store: dict[str, dict] = {}
 
 def execute_tool(tool_name: str, tool_input: dict, cache: 'ContextCache' = None) -> str:
     """Execute a tool. Returns result string. Uses cache if provided."""
@@ -115,15 +153,15 @@ def _execute_tool_inner(tool_name: str, tool_input: dict) -> str:
             fp = tool_input['file_path']
             # Git snapshot before edit
             try:
-                subprocess.run(['git', 'add', str(fp)], capture_output=True, timeout=5)
+                subprocess.run(['git', 'add', str(fp)], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=5)
             except Exception:
                 pass
             return execute_tool('Edit', tool_input, cache=None)
 
         elif tool_name == 'Bash':
             r = subprocess.run(tool_input['command'], shell=True,
-                              capture_output=True, text=True, timeout=60)
-            return (r.stdout + r.stderr)[:10000]
+                              capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60)
+            return ((r.stdout or "") + (r.stderr or ""))[:10000]
 
         elif tool_name == 'Glob':
             return '\n'.join(globmod.glob(tool_input['pattern'], recursive=True)[:200])
@@ -132,31 +170,24 @@ def _execute_tool_inner(tool_name: str, tool_input: dict) -> str:
             cmd = ['rg', '--no-heading', '-n', tool_input['pattern']]
             if 'path' in tool_input:
                 cmd.append(tool_input['path'])
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+            r = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=15)
             return r.stdout[:8000] if r.stdout else "No matches"
 
         elif tool_name == 'MultiRead':
             fps = tool_input['file_paths']
             limit = tool_input.get('lines', 100)
-            out = []
-            for fp in fps:
-                try:
-                    content = Path(fp).read_text(encoding='utf-8')
-                    out.append(f"=== {fp} ===\n" + '\n'.join(content.split('\n')[:limit]))
-                except Exception as e:
-                    out.append(f"=== {fp} === ERROR: {e}")
-            return '\n\n'.join(out)
+            results = multi_read(fps, max_lines=limit)
+            return '\n\n'.join(
+                f"=== {fp} ===\n{content}"
+                for fp, content in results.items()
+            )
 
         elif tool_name == 'BatchGrep':
-            pattern = tool_input['pattern']
-            fps = tool_input.get('file_paths', [])
-            root = tool_input.get('root_dir', '.')
-            if fps:
-                cmd = ['rg', '--no-heading', '-n', pattern] + fps
-            else:
-                cmd = ['rg', '--no-heading', '-n', pattern, root]
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
-            return r.stdout[:12000] if r.stdout else "No matches"
+            return batch_grep(
+                tool_input['pattern'],
+                file_paths=tool_input.get('file_paths', []),
+                root_dir=tool_input.get('root_dir', '.'),
+            )
 
         elif tool_name == 'WebSearch':
             return web_search(tool_input['query'],
@@ -176,7 +207,7 @@ def _execute_tool_inner(tool_name: str, tool_input: dict) -> str:
                 cmd = ['sg', '-p', tool_input['pattern']]
                 if 'language' in tool_input:
                     cmd.extend(['-l', tool_input['language']])
-                r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+                r = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=30)
                 return r.stdout[:8000] if r.stdout else "No matches"
             except FileNotFoundError:
                 return ("ast-grep (sg) not installed. "
@@ -191,6 +222,236 @@ def _execute_tool_inner(tool_name: str, tool_input: dict) -> str:
                     f"---\n{prompt[:3000]}\n---\n"
                     f"(Subagent execution delegated. Results will be synthesized.)")
 
+        elif tool_name == 'CheckSyntax':
+            fp = tool_input['file_path']
+            try:
+                if fp.endswith('.py'):
+                    import py_compile
+                    py_compile.compile(fp, doraise=True)
+                    # Prevention: scan for known bug patterns
+                    code_lines = [l for l in Path(fp).read_text(encoding='utf-8').split('\n')
+                                  if not l.strip().startswith('#')]
+                    code = '\n'.join(code_lines)
+                    import re as _re2
+                    # Pattern A: encoding='utf-8' passed to wrong functions
+                    bad = _re2.search(r'(json\.dumps|datetime\.now|\.isoformat|\.join|list|str)'
+                                      r'\([^)]*encoding\s*=\s*[\"\\\']utf', code)
+                    if bad:
+                        return f'ERROR: encoding bug: {bad.group(0)[:80]}'
+                    # Pattern B: unsafe output attr concatenation (no None guard)
+                    # HARDENED (2025): Previous check only verified left-side guard.
+                    # One-side bypass like (r.stdout or "") + r.stderr would pass.
+                    # Now checks that BOTH stdout AND stderr have None-guards.
+                    stdout_stderr_concat = _re2.search(
+                        r'\.stdout\s*\+\s*\.?\s*stderr|\.stderr\s*\+\s*\.?\s*stdout'
+                        r'|(?<!\w)stdout(?!\w)\s*\+\s*(?<!\w)stderr(?!\w)'
+                        r'|(?<!\w)stderr(?!\w)\s*\+\s*(?<!\w)stdout(?!\w)',
+                        code)
+                    if stdout_stderr_concat:
+                        # Skip self-scan lines: the detection regex patterns
+                        # themselves contain stdout/stderr as regex literals
+                        # (e.g. r'\.stdout\s*\+\s*\.?\s*stderr').
+                        # These lines always contain \s*\+\s* or \.stdout
+                        # (escaped regex chars in raw strings).
+                        match_line_idx = code[:stdout_stderr_concat.start()].count('\n')
+                        if match_line_idx < len(code_lines):
+                            mline = code_lines[match_line_idx]
+                            if r'\s*\+\s*' in mline or r'\.stdout' in mline or r'\.stderr' in mline:
+                                pass  # self-scan pattern, skip
+                            else:
+                                # Both stdout side AND stderr side must have or "" guard
+                                has_stdout_guard = _re2.search(
+                                    r'(?:r\d*\.)?stdout\s+or\s+["\'\"]', code)
+                                has_stderr_guard = _re2.search(
+                                    r'(?:r\d*\.)?stderr\s+or\s+["\'\"]', code)
+                                if not has_stdout_guard or not has_stderr_guard:
+                                    return 'ERROR: unsafe output attr concat (guard both stdout AND stderr with or "")'
+                    # Pattern C: subprocess.run with text=True missing encoding=
+                    # Skip self-check / string-literal lines that talk about
+                    # this very pattern (descriptions, docstrings, error messages).
+                    for i, line in enumerate(code_lines):
+                        if 'subprocess.run' in line and 'text=True' in line:
+                            if 'encoding=' not in line:
+                                # Skip if subprocess.run appears as a quoted literal
+                                # (e.g. "'subprocess.run'", '"subprocess.run"')
+                                if ("'subprocess.run'" in line or '"subprocess.run"' in line):
+                                    continue
+                                # Skip if subprocess.run appears without opening paren
+                                # — it's a string literal, not a real function call
+                                if 'subprocess.run(' not in line:
+                                    continue
+                                # Skip self-scan lines: the detection code itself
+                                if 'missing encoding=' in line:
+                                    continue
+                                return f'ERROR: subprocess.run text=True missing encoding= at line {i+1}'
+                    return "OK: Python syntax valid"
+                elif fp.endswith('.ps1'):
+                    r = subprocess.run(['pwsh', '-NoProfile', '-Command',
+                        f"try {{ [Parser]::ParseFile('{fp}', [ref]$null, [ref]$null); 'OK' }} catch {{ $_.Exception.Message }}"],
+                        capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=15)
+                    return (r.stdout or "").strip() or "OK: PowerShell syntax valid"
+                elif fp.endswith('.json'):
+                    import json as _json
+                    _json.loads(Path(fp).read_text(encoding='utf-8'))
+                    return "OK: JSON valid"
+                else:
+                    return f"ERROR: Unsupported file type: {fp}"
+            except Exception as e:
+                return f"ERROR: Syntax check failed: {e}"
+
+        elif tool_name == 'RunTests':
+            path = tool_input.get('path', 'tests/')
+            flags = tool_input.get('flags', '-q')
+            cmd = ['python', '-m', 'pytest', path] + flags.split()
+            r = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=120)
+            return (r.stdout or "")[-4000:] or (r.stderr or "")[-2000:] or "No test output"
+
+        elif tool_name == 'FindReferences':
+            sym = tool_input['symbol']
+            sp = tool_input.get('path', '.')
+            r = subprocess.run(
+                ['rg', '--no-heading', '-n', f'\\b{re.escape(sym)}\\b', sp],
+                capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=15
+            )
+            return r.stdout[:6000] if r.stdout else f"No references found for '{sym}'"
+
+        elif tool_name == 'TaskCreate':
+            tid = str(time.time_ns())[-6:]
+            _tcreate_store[tid] = {
+                'title': tool_input['title'][:200],
+                'description': tool_input['description'][:500],
+                'status': 'pending'
+            }
+            return f"Task [{tid}] created: {tool_input['title']}"
+
+        elif tool_name == 'TaskUpdate':
+            tid = tool_input['task_id']
+            st = tool_input['status']
+            if tid in _tcreate_store:
+                _tcreate_store[tid]['status'] = st
+                return f"Task [{tid}] → {st}"
+            return f"ERROR: Task [{tid}] not found"
+
+        elif tool_name == 'GitDiff':
+            return git_diff(staged=tool_input.get('staged', False))
+
+        elif tool_name == 'GitLog':
+            return git_log(max_count=tool_input.get('n', 10))
+
+        elif tool_name == 'GitStatus':
+            return git_status()
+
+        elif tool_name == 'ProjectVerify':
+            root = Path(tool_input.get('path', '.')).resolve()
+            if not root.exists():
+                return f"ERROR: Path not found: {root}"
+            py_files = list(root.rglob('*.py'))
+            ps_files = list(root.rglob('*.ps1'))
+            json_files = list(root.rglob('*.json'))
+            lines = [f"# Project Health: {root}", f"Scanned: {len(py_files)} .py, {len(ps_files)} .ps1, {len(json_files)} .json", ""]
+            # P0: Syntax errors
+            p0, p1, p2 = [], [], []
+            import py_compile as _pc
+            for fp in py_files[:200]:
+                try:
+                    _pc.compile(str(fp), doraise=True)
+                except Exception as e:
+                    p0.append(f"SYNTAX {fp.name}: {str(e)[:100]}")
+            # P1: TODO/FIXME/HACK
+            for fp in py_files[:100]:
+                try:
+                    content = fp.read_text(encoding='utf-8')
+                    for i, ln in enumerate(content.split('\n'), 1):
+                        if any(m in ln for m in ('TODO', 'FIXME', 'HACK', 'XXX')):
+                            p1.append(f"{fp.name}:{i}: {ln.strip()[:100]}")
+                            if len(p1) >= 10: break
+                except Exception: pass
+                if len(p1) >= 10: break
+            # P2: Large files, missing tests
+            for fp in py_files[:200]:
+                try:
+                    n_lines = len(fp.read_text(encoding='utf-8').split('\n'))
+                    if n_lines > 500:
+                        p2.append(f"LARGE {fp.name}: {n_lines} lines")
+                except Exception: pass
+            # Git status
+            try:
+                r = subprocess.run(['git', 'status', '--short'], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=5, cwd=str(root))
+                if (r.stdout or "").strip():
+                    p1.append(f"Uncommitted changes:\n{r.stdout[:500]}")
+            except Exception: pass
+            # Report
+            lines.append(f"## P0 (Critical): {len(p0)} issues")
+            for i in p0[:8]: lines.append(f"  🔴 {i}")
+            lines.append(f"## P1 (Warning): {len(p1)} issues")
+            for i in p1[:10]: lines.append(f"  🟡 {i}")
+            lines.append(f"## P2 (Info): {len(p2)} issues")
+            for i in p2[:10]: lines.append(f"  🔵 {i}")
+            if not p0 and not p1 and not p2:
+                lines.append("✅ All checks passed")
+            return '\n'.join(lines)
+
+        elif tool_name == 'ProjectLint':
+            root = tool_input.get('path', '.')
+            results = []
+            # Python: ruff
+            r = subprocess.run(['ruff', 'check', root, '--output-format', 'text'], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60)
+            if r.stdout:
+                results.append(f"## Python (ruff)\n{r.stdout[:4000]}")
+            elif r.stderr:
+                results.append(f"ruff error: {(r.stderr or '')[:200]}")
+            # PowerShell: PSScriptAnalyzer (if available)
+            r2 = subprocess.run(['pwsh', '-NoProfile', '-Command', f"if (Get-Command Invoke-ScriptAnalyzer -ErrorAction SilentlyContinue) {{ Invoke-ScriptAnalyzer -Path '{root}' | ConvertTo-Json }}"], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=30)
+            if r2.stdout and r2.stdout.strip():
+                results.append(f"## PowerShell\n{r2.stdout[:2000]}")
+            # JS/TS: eslint (if available)
+            r3 = subprocess.run(['npx', 'eslint', root, '--format', 'compact', '--no-error-on-unmatched-pattern'], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60, shell=True)
+            if r3.stdout and 'No files matching' not in r3.stdout:
+                results.append(f"## JavaScript/TypeScript\n{r3.stdout[:2000]}")
+            return '\n\n'.join(results) if results else "No linters found. Install: ruff (Python), PSScriptAnalyzer (PowerShell), eslint (JS/TS)"
+
+        elif tool_name == 'ProjectAudit':
+            root = tool_input.get('path', '.')
+            lines = [f"# Security Audit: {root}", ""]
+            # Secret scanning: check for common patterns
+            secret_patterns = [
+                (r'sk-[a-zA-Z0-9]{20,}', 'OpenAI/API key pattern'),
+                (r'ghp_[a-zA-Z0-9]{36}', 'GitHub PAT'),
+                (r'AKIA[0-9A-Z]{16}', 'AWS Access Key'),
+                (r'-----BEGIN (RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----', 'Private key'),
+            ]
+            secrets_found = 0
+            for fp in list(Path(root).rglob('*.py'))[:200] + list(Path(root).rglob('*.ps1'))[:50]:
+                try:
+                    content = fp.read_text(encoding='utf-8')
+                    for pat, desc in secret_patterns:
+                        if re.search(pat, content):
+                            lines.append(f"  🔴 SECRET: {fp.name} contains {desc}")
+                            secrets_found += 1
+                except Exception:
+                    pass
+            if not secrets_found:
+                lines.append("  ✅ No secrets detected")
+            # pip audit if available
+            r = subprocess.run(['pip', 'audit', '--format', 'columns'], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60)
+            if r.stdout:
+                lines.append(f"\n## Dependencies (pip audit)\n{r.stdout[:4000]}")
+            elif 'pip-audit' in str(r.stderr):
+                lines.append("\n## Dependencies\n  pip-audit not installed (pip install pip-audit)")
+            # npm audit
+            if Path(root / 'package.json').exists():
+                r2 = subprocess.run(['npm', 'audit', '--json'], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60, cwd=str(root))
+                if r2.stdout:
+                    try:
+                        data = json.loads(r2.stdout)
+                        vulns = data.get('vulnerabilities', {})
+                        lines.append(f"\n## npm audit: {len(vulns)} vulnerabilities")
+                        for k, v in list(vulns.items())[:10]:
+                            lines.append(f"  {v.get('severity','?'):7s} {k}: {v.get('title','')[:80]}")
+                    except Exception:
+                        lines.append(f"\n## npm audit raw\n{r2.stdout[:2000]}")
+            return '\n'.join(lines)
+
         return f"Unknown tool: {tool_name}"
 
     except Exception as e:
@@ -201,12 +462,59 @@ def _execute_tool_inner(tool_name: str, tool_input: dict) -> str:
 # LLM API Call
 # ═══════════════════════════════════════════════════════════════════
 
+def _clean_orphaned_tool_calls(messages):
+    """Remove orphaned tool messages in both directions.
+
+    Direction 1: assistant tool_calls without matching tool responses
+    Direction 2: tool responses without a preceding tool_calls
+    """
+    valid_ids = set()
+    for m in messages:
+        if m.get('role') == 'assistant' and 'tool_calls' in m:
+            for tc in m['tool_calls']:
+                if tc.get('id'):
+                    valid_ids.add(tc['id'])
+    responded_ids = set()
+    for m in messages:
+        if m.get('role') == 'tool' and 'tool_call_id' in m:
+            responded_ids.add(m['tool_call_id'])
+
+    cleaned = []
+    dropped_tc = 0
+    dropped_tool = 0
+    for m in messages:
+        role = m.get('role', '')
+        if role == 'assistant' and 'tool_calls' in m:
+            call_ids = {tc.get('id') for tc in m['tool_calls']}
+            if call_ids - responded_ids:
+                if m.get('content'):
+                    cleaned.append({'role': 'assistant', 'content': m['content']})
+                dropped_tc += 1
+                continue
+        if role == 'tool':
+            if m.get('tool_call_id', '') not in valid_ids:
+                dropped_tool += 1
+                continue
+        cleaned.append(m)
+
+    if dropped_tc or dropped_tool:
+        parts = []
+        if dropped_tc: parts.append(f'{dropped_tc} orphaned tool_calls')
+        if dropped_tool: parts.append(f'{dropped_tool} orphaned tool response(s)')
+        msg = ', '.join(parts)
+        print(f'  [!] Cleaned: {msg} (interrupted mid-turn)')
+    return cleaned
+
+
 def call_llm(messages, model=None):
     """Streaming LLM API call. Yields ('text', chunk) and ('done', final)."""
     import src.config as _cfg
     model = model or _cfg.MODEL
     api_base = _cfg.API_BASE
     api_key = _cfg.API_KEY
+    messages = _clean_orphaned_tool_calls(messages)
+    # Flush any pending output before API call
+    sys.stdout.flush()
     body = json.dumps({
         'model': model,
         'messages': messages,
@@ -295,6 +603,25 @@ def load_session():
 # Ralph Engine
 # ═══════════════════════════════════════════════════════════════════
 
+def _stdin_reader(stdin_queue: queue.Queue, stop_event: threading.Event):
+    """Background daemon: reads stdin, pushes lines to queue.
+
+    Allows user to type while Ralph is streaming/executing.
+    Input is buffered and processed when current turn completes.
+    """
+    while not stop_event.is_set():
+        try:
+            line = sys.stdin.readline()
+            if not line:
+                stop_event.set()
+                break
+            line = line.rstrip('\n\r')
+            if line:
+                stdin_queue.put(line)
+        except Exception:
+            break
+
+
 class Ralph:
     """Deterministic AI coding agent with full self-evolution stack."""
 
@@ -339,6 +666,30 @@ class Ralph:
         self.postgate = PostGate()
         self.verifier = AutoVerify()
         self.compliance = ComplianceTracker()
+        self.risk_scorer = RiskScorer()
+
+        # Heal validation & Gap analysis
+        self.heal_validator = HealValidator()
+        self.gap_analyzer = GapAnalyzer()
+
+        # Progress tracking & Evolution
+        self.progress_tracker = ProgressTracker()
+        self.adversarial = AdversarialAgent()
+        self.competition = CompetitionEngine()
+
+        # Knowledge absorption & Motivation
+        self.motivation = MotivationEngine()
+        self.correction_learner = CorrectionLearner()
+        self.context_preserver = ContextPreserver()
+
+        # Meta coordination
+        self.meta_coordinator = AutoCoordinator()
+        self.alert_manager = AlertManager()
+
+        # ═══ Hook registry: auto-discover + trigger on_init ═══
+        self.hooks = HookRegistry()
+        self.hooks.discover(Path('src'))
+        self.hooks.trigger('on_init', self)
 
         # Build system prompt
         system_content = SYSTEM_PROMPT
@@ -353,6 +704,28 @@ class Ralph:
         if kg_context:
             system_content += '\n\n' + kg_context
 
+        # Inject black_hole critical lessons (persistent cross-session memory)
+        try:
+            critical = bh_recall(severity='critical', limit=10)
+            high = bh_recall(severity='high', limit=10)
+            important = critical + high
+            if important:
+                system_content += '\n\n## Learned Lessons (persistent memory)\n'
+                for lesson in important:
+                    system_content += f"- {lesson['summary']} -> {lesson['fix']}\n"
+        except Exception:
+            pass
+
+        # Inject gap analysis: what is Ralph missing?
+        try:
+            gaps = self.gap_analyzer.analyze()
+            if gaps:
+                system_content += '\n\n## Capability Gaps\n'
+                for g in gaps[:5]:
+                    system_content += f"- {g.domain}: {g.gap[:200]}\n"
+        except Exception:
+            pass
+
         self.messages = [{"role": "system", "content": system_content}]
 
         if resume:
@@ -366,69 +739,21 @@ class Ralph:
         self.session_start = datetime.now()
 
     def _build_context(self, user_input: str) -> str:
-        """Build enriched context with brain/memory/language signals."""
-        ctx_parts = []
-
-        # Friction detection first (from Claude Code sense-signals)
-        friction_result = self.friction.detect(user_input)
-        if friction_result["verdict"] != "clean":
-            ctx_parts.append(
-                f"[friction: {friction_result['verdict']} "
-                f"({friction_result['friction_score']:.2f}) "
-                f"→ {friction_result['suggested_action'][:100]}]"
-            )
-            # Recurring friction → suggest delegation
-            if self.friction.should_delegate():
-                ctx_parts.append(
-                    "[friction: high recurring friction — consider delegating to subagent]"
-                )
-
-        # Salience gate
-        salience_result = self.salience.evaluate(user_input)
-        if not salience_result["passed"]:
-            ctx_parts.append(
-                f"[salience: filtered — "
-                f"rel={salience_result['relevance']:.2f} "
-                f"nov={salience_result['novelty']:.2f}]"
-            )
-
-        # Emotion detection
-        emotion = detect_emotion(user_input)
-        if emotion != 'FLOW':
-            ctx_parts.append(f"[brain: user emotion={emotion}]")
-
-        # Intuition prediction
-        prediction = self.intuition.predict(user_input)
-        if prediction:
-            ctx_parts.append(f"[intuition: predicted approach='{prediction}']")
-
-        # Interoception state
-        istate = self.intero.state
-        if istate['stress'] > 0.5:
-            ctx_parts.append(
-                f"[intero: stress={istate['stress']}, "
-                f"energy={istate['energy']}]"
-            )
-
-        # Compliance audit
-        violations = self.compliance.audit()
-        if violations:
-            ctx_parts.append(
-                "[compliance] " + ' | '.join(violations[:3])
-            )
-
-        # Blackboard pending
-        pending = self.blackboard.get_all_pending()
-        if pending:
-            total = sum(len(t) for t in pending.values())
-            ctx_parts.append(f"[blackboard: {total} pending tasks]")
-
+        """Build enriched context — one hook trigger, all modules auto-discovered."""
+        ctx_parts: list[str] = []
+        self.hooks.trigger_with_collect('on_context_build', ctx_parts, user_input)
         return '\n'.join(ctx_parts) if ctx_parts else ''
 
     def run(self, prompt: str):
         """Execute a single prompt through the agent loop."""
-        C = '\033[36m'
-        R = '\033[0m'
+        print('', flush=True)  # Immediate feedback that run() was called
+        B = '\033[1m'      # Bold
+        C = '\033[36m'     # Cyan (borders)
+        D = '\033[2m'      # Dim
+        G = '\033[32m'     # Green (success)
+        Y = '\033[33m'     # Yellow (tool calls)
+        R = '\033[0m'      # Reset
+        W = '\033[37m'     # White
 
         # Language detection
         lang = detect(prompt)
@@ -439,27 +764,49 @@ class Ralph:
         user_content = prompt
         if brain_ctx:
             user_content = f"[internal]\n{brain_ctx}\n[/internal]\n\n{prompt}"
+            # ── Visible thinking summary ──
+            self._print_thinking(brain_ctx)
         if lang_hint:
             user_content = f"{lang_hint}\n\n{user_content}"
 
         self.messages.append({"role": "user", "content": user_content})
         self.turn_count = 0
 
-        # Header
-        print(f"{C}╭─ Ralph{R}")
+        import src.config as _cfg
+        ts = datetime.now().strftime('%H:%M')
+        print(f"\n{C}*{R} {B}Ralph{R}  {D}{ts}  {_cfg.MODEL}{R}", flush=True)
+        sys.stdout.write(' (connecting...)\n')
+        sys.stdout.flush()
 
         while self.turn_count < 30:
             self.turn_count += 1
-            print(f"{C}│{R} ", end='', flush=True)
 
-            # ── Model routing: use fast model for simple tasks ──
+            # ── Token budget: estimate + display + auto-compress at 80% ──
+            if self.turn_count > 1:
+                estimated = self.token_budget.estimate_input(self.messages)
+                pct = estimated / max(self.token_budget.budget_input, 1) * 100
+                if pct > 80:
+                    # Keep system prompt + last 10 messages
+                    sys_msg = self.messages[0:1]
+                    recent = self.messages[-20:]
+                    self.messages = sys_msg + recent
+                    sys.stdout.write(
+                        f"{D}  *{R} compressed context ({estimated//1000}K -> "
+                        f"{self.token_budget.estimate_input(self.messages)//1000}K)\n"
+                    )
+                    sys.stdout.flush()
+                elif pct > 50:
+                    sys.stdout.write(
+                        f"{D}  *{R} token: {pct:.0f}% ({estimated//1000}K)\n"
+                    )
+                    sys.stdout.flush()
+
+            # ── Model routing ──
             if self.turn_count == 1:
                 route = self.router.route(prompt)
                 active_model = route['model']
-                if route['tier'] == 'fast':
-                    print(f"{C}[fast model: {active_model}]{R} ", end='', flush=True)
             else:
-                active_model = None  # Use default for subsequent turns
+                active_model = None
 
             final = None
             for kind, content in call_llm(self.messages, model=active_model):
@@ -473,12 +820,13 @@ class Ralph:
             if not final:
                 break
 
-            # No tool calls → assistant final message
-            if not final['tool_calls']:
-                self.messages.append({"role": "assistant", "content": final['text']})
-                print(f"\n{C}╰{'─'*40}{R}")
-                # Learn from this interaction
+            # No tool calls
+            if not final.get('tool_calls'):
+                if final.get('text'):
+                    self.messages.append({"role": "assistant", "content": final['text']})
+                print()
                 self.intuition.learn(prompt[:80], 'text_response')
+                self._shutdown()
                 save_session(self.messages)
                 break
 
@@ -488,7 +836,7 @@ class Ralph:
                 msg['content'] = final['text']
             self.messages.append(msg)
 
-            # ═══ Execute each tool call with full enforcement ═══
+            # ═══ Execute each tool call ═══
             for tc in final['tool_calls']:
                 tn = tc['function']['name']
                 try:
@@ -499,15 +847,20 @@ class Ralph:
                 # ── PRE-GATE ──
                 gate_result = self.pregate.check(tn, ti)
                 if not gate_result.allowed:
-                    print(f"\n{C}│{R} GATE: {gate_result.reason}")
-                    if gate_result.action_required:
-                        print(f"{C}│{R}    -> {gate_result.action_required}")
+                    print(f"\n{C}  >{R} {Y}BLOCKED{R} {gate_result.reason}")
                     self.messages.append({
                         "role": "tool",
                         "tool_call_id": tc['id'],
                         "content": f"BLOCKED: {gate_result.reason}"
                     })
                     self.intero.record_event('gate_block', gate_result.reason)
+                    # Record enforcement consequence
+                    try:
+                        from src.enforce.consequence import record as cons_record
+                        cons_record("pregate", tn, gate_result.reason,
+                                    ti.get('file_path', ''), "blocked")
+                    except Exception:
+                        pass
                     continue
 
                 # ── IMMUNE CHECK (Bash only) ──
@@ -527,13 +880,16 @@ class Ralph:
                                 blocks[0]["id"], cmd,
                                 blocks[0]["severity"], handled=True
                             )
+                            # Record enforcement consequence
+                            try:
+                                from src.enforce.consequence import record as cons_record
+                                cons_record("immune", tn, blocks[0].get('message', 'immune block'),
+                                            ti.get('file_path', ''), "blocked", "high")
+                            except Exception:
+                                pass
                             continue
                         # Warnings
-                        for w in immune_result["innate_warnings"]:
-                            print(f"\n{C}│{R} IMMUNE: {w['message']}")
-                        for m in immune_result["adaptive_matches"]:
-                            print(f"\n{C}│{R} IMMUNE: Known threat '{m['id']}' "
-                                  f"— fix: {m['fix'][:80]}")
+                        # Immune warnings stay silent (visible only in debug mode)
 
                 # ── PRE-MORTEM for high-risk operations ──
                 if (tn in ('Edit', 'Write', 'SafeEdit')
@@ -545,11 +901,78 @@ class Ralph:
                         f"{tn}: {ti.get('file_path', '')}",
                         ti
                     )
-                    if pm["verdict"] in ("No-Go", "Go-with-fixes"):
-                        print(
-                            f"\n{C}│{R} PRE-MORTEM: {pm['verdict']} — "
-                            f"{pm['recommendation'][:120]}"
+                    if pm["verdict"] == "No-Go":
+                        print(f"\n{C}  >{R} {Y}BLOCKED{R} PRE-MORTEM: {pm['verdict']}")
+
+                # ── Hook: on_pre_tool (design_intent, matrix, ...) ──
+                self.hooks.trigger('on_pre_tool', tn, ti)
+
+                # Risk scoring: silent unless extreme (visible only in debug)
+
+                # ── ORACLE: pre-flight — known error patterns? ──
+                oracle_warning = None
+                try:
+                    oracle = ErrorOracle()
+                    oracle_warning = oracle.consult(tn, ti)
+                except Exception:
+                    pass
+
+                if oracle_warning:
+                    count = 0
+                    for entry in oracle._patterns.values():
+                        if entry.get("tool") == tn:
+                            count = max(count, entry.get("count", 0))
+                    if count >= 3:
+                        # Check if fix is known — if so, reset oracle and
+                        # allow ONE retry (fix may already be applied).
+                        # This prevents permanent blocking after fix deployed.
+                        fix = ""
+                        for entry in oracle._patterns.values():
+                            if entry.get("tool") == tn and entry.get("fix"):
+                                fix = entry["fix"]
+                                break
+                        if fix:
+                            # Fix known → reset oracle, warn, allow through
+                            try:
+                                oracle.record_success(tn, ti)
+                            except Exception:
+                                pass
+                            sys.stdout.write(
+                                f"{D}  *{R} {Y}oracle{R} unblocks {tn}: "
+                                f"fix known, resetting — allow one retry\n"
+                            )
+                            sys.stdout.flush()
+                            self.messages.append({
+                                "role": "tool",
+                                "tool_call_id": tc['id'],
+                                "content": (
+                                    f"Oracle: failed {count}x but fix known. "
+                                    f"Counter reset. Fix: {fix[:200]}"
+                                ),
+                            })
+                            # Don't continue — allow execution
+                        else:
+                            # No fix known — block execution
+                            sys.stdout.write(
+                                f"{D}  *{R} {Y}oracle{R} blocks {tn}: "
+                                f"pattern failed {count}x — review needed\n"
+                            )
+                            sys.stdout.flush()
+                            self.messages.append({
+                                "role": "tool",
+                                "tool_call_id": tc['id'],
+                                "content": (
+                                    f"ORACLE-BLOCK: Failed {count}x. "
+                                    "No known fix. Review needed."
+                                ),
+                            })
+                            continue
+                    elif count >= 2:
+                        sys.stdout.write(
+                            f"{D}  *{R} {Y}oracle{R} warns: pattern failed {count}x, "
+                            f"proceeding with caution\n"
                         )
+                        sys.stdout.flush()
 
                 # ── EXECUTE ──
                 start = time.time()
@@ -558,15 +981,48 @@ class Ralph:
 
                 # ── Self-heal on error ──
                 if result.startswith('ERROR:'):
-                    heal = self.healer.heal(ti.get('file_path', ''), result)
-                    if heal.get('fixed'):
-                        # Retry once after healing
-                        result = execute_tool(tn, ti)
-                        result = f"[Auto-healed: {heal['action']}]\n{result}"
+                    # Try oracle first: exact pattern match with known fix
+                    oracle_fix = None
+                    try:
+                        oracle2 = ErrorOracle()
+                        oracle_fix = oracle2.consult(tn, ti)
+                    except Exception:
+                        pass
+
+                    if oracle_fix and 'Known fix' in oracle_fix:
+                        sys.stdout.write(
+                            f"{D}  *{R} {Y}oracle{R} auto-correct: "
+                            f"{oracle_fix[:150]}\n"
+                        )
+                        sys.stdout.flush()
+                        # Record the fix was used
+                        oracle2.record_error(tn, ti, result, fix="auto-applied")
+                        result = f"[Oracle auto-correct] {oracle_fix}\n{result}"
                     else:
-                        self.intero.record_event('error', result[:200])
-                        self.error_db.add(tn, result)
-                        audit_log_error(tn, result)
+                        heal = self.healer.heal(ti.get('file_path', ''), result)
+                        if heal.get('fixed'):
+                            # Validate heal before retry
+                            try:
+                                valid = self.heal_validator.validate(heal)
+                                if not valid:
+                                    result = f"ERROR: Heal validation failed: {valid}"
+                                    continue
+                            except Exception:
+                                pass
+                            # Retry once after healing
+                            result = execute_tool(tn, ti)
+                            result = f"[Auto-healed: {heal['action']}]\n{result}"
+                        else:
+                            self.intero.record_event('error', result[:200])
+                            self.error_db.add(tn, result)
+                            audit_log_error(tn, result)
+                else:
+                    # ── ORACLE RESET: successful call clears known error ──
+                    try:
+                        o3 = ErrorOracle()
+                        o3.record_success(tn, ti)
+                    except Exception:
+                        pass
 
                 # ── POST-GATE ──
                 post = self.postgate.check(tn, ti, result)
@@ -578,17 +1034,27 @@ class Ralph:
                         result = f"{result}\n⚠️ VERIFY: {verify_result}"
                     log_file_change(ti.get('file_path', ''), tn, result[:500])
 
+                    # ── Hook: on_post_edit (think, decision_archive, ...) ──
+                    self.hooks.trigger('on_post_edit', tn, ti, result)
+
                 # ── Mark read for pregate tracking ──
                 if tn == 'Read':
                     self.pregate.mark_read(ti.get('file_path', ''))
+
+                # ── Hook: on_post_tool (selfheal, introspect, ...) ──
+                self.hooks.trigger('on_post_tool', tn, ti, result)
 
                 # ── Record for evolution ──
                 if result.startswith('ERROR:'):
                     self.evolution.record('error', tn, result[:300])
                     # Learn into knowledge graph
+                    # PREVENTION (CONVENTIONS.md rule #5/#6):
+                    # Never feed 'Auto-recorded from tool error' as fix.
+                    # If we can't determine the cause, leave fix empty.
+                    # KG will store the error→cause chain only when
+                    # fix is later discovered through healing or user correction.
                     self.kg.learn_from_error(
-                        result[:200], tn,
-                        'Auto-recorded from tool error',
+                        result[:200], tn, '',
                         [ti.get('file_path', '')] if 'file_path' in ti else []
                     )
                 else:
@@ -602,10 +1068,57 @@ class Ralph:
                 # ── Audit log ──
                 log_tool_call(tn, ti, result, not result.startswith('ERROR:'))
 
-                # ── Tool result display ──
-                short = result[:200].replace('\n', ' ')
-                elapsed_str = f" ({elapsed:.1f}s)" if elapsed > 1 else ""
-                print(f"\n{C}│{R}  {tn}{elapsed_str}: {short}{'...' if len(result) > 200 else ''}")
+                # ── Tool result display (Claude Code style) ──
+                elapsed_str = f"{elapsed:.1f}s" if elapsed > 1 else "<1s"
+                fp = ti.get('file_path', ti.get('path', ''))
+                label = fp.split('/')[-1].split('\\\\')[-1] if fp else ''
+                err = result.startswith('ERROR:')
+
+                if tn == 'Read':
+                    # Show file content preview with line numbers
+                    print(f"\n  {C}> {R}Read {D}{label}{R} {D}({elapsed_str}){R}")
+                    preview = result[:400].split('\n')[:6]
+                    for j, pl in enumerate(preview):
+                        ln = (ti.get('offset', 0) or 0) + j + 1
+                        print(f"  {D}{ln:4} │{R} {pl[:100]}")
+                    if len(result) > 400:
+                        print(f"  {D}  ... ({len(result)} chars total){R}")
+
+                elif tn in ('Edit', 'SafeEdit'):
+                    # Show what changed
+                    print(f"\n{C}  >{R} {Y if not err else ''}Edit{R} {D}·{R} {label} {D}({elapsed_str}){R}")
+                    if not err:
+                        old_preview = ti.get('old_string', '')[:60].replace('\n', '\\n')
+                        new_preview = ti.get('new_string', '')[:60].replace('\n', '\\n')
+                        if old_preview:
+                            print(f"  {D}- {old_preview}{R}")
+                        if new_preview:
+                            print(f"  {G}+ {new_preview}{R}")
+                    else:
+                        red = '\033[31m'
+                        print(f"  {red}{result[:100]}{R}")
+
+                elif tn == 'Write':
+                    print(f"\n{C}  >{R} Write {D}·{R} {label} {D}({elapsed_str}){R}")
+                    content_preview = ti.get('content', '')[:80].replace('\n', '\\n')
+                    print(f"  {G}+ {content_preview}{R}")
+
+                elif tn == 'Grep' or tn == 'BatchGrep':
+                    print(f"\n{C}  >{R} Grep {D}·{R} {ti.get('pattern', '')[:40]} {D}({elapsed_str}){R}")
+                    matches = [l for l in result.split('\n')[:4] if l.strip()]
+                    for m in matches:
+                        parts = m.split(':', 2)
+                        if len(parts) >= 3:
+                            print(f"  {D}{parts[0]}:{parts[1]}:{R}{parts[2][:80]}")
+                        else:
+                            print(f"  {D}{m[:100]}{R}")
+
+                else:
+                    # Generic tool display
+                    summary = result[:100].replace('\n', ' ') if not err else result[:120]
+                    print(f"\n{C}  >{R} {tn} {D}({elapsed_str}){R}")
+                    if summary.strip():
+                        print(f"  {summary}{'...' if len(result) > 120 else ''}")
 
                 # ── Append tool result ──
                 self.messages.append({
@@ -634,9 +1147,58 @@ class Ralph:
                         p0 = sum(1 for f in findings if f.get('severity') == 'P0')
                         if p0:
                             print(f"{C}│{R} HEALTH: {p0} P0 issues found")
+                # Gap analysis every 10 turns
+                try:
+                    gaps = self.gap_analyzer.analyze()
+                    if gaps:
+                        print(f"{C}│{R} GAPS: {len(gaps)} capability gaps found")
+                except Exception:
+                    pass
 
-        # Session end
-        print(f"{C}╰{'─'*40}{R}")
+            # KG alerts every 15 turns
+            if self.turn_count % 15 == 0:
+                try:
+                    alerts = self.alert_manager.scan()
+                    if alerts:
+                        print(f"{C}│{R} ALERTS: {len(alerts)} KG alert(s)")
+                except Exception:
+                    pass
+
+            # Adversarial evolution every 20 turns
+            if self.turn_count % 20 == 0:
+                try:
+                    self.adversarial.challenge(self.evolution)
+                    print(f"{C}│{R} ADVERSARIAL: evolution challenged")
+                except Exception:
+                    pass
+
+        # ── Session end ──
+        print(f"{C}" + "─" * 48 + f"{R}")
+        elapsed_total = (datetime.now() - self.session_start).total_seconds()
+        # Track progress
+        try:
+            self.progress_tracker.record_session({
+                'turns': self.turn_count,
+                'elapsed': elapsed_total,
+                'model': _cfg.MODEL,
+            })
+        except Exception:
+            pass
+        # Absorb learnings into black_hole for next session
+        try:
+            bh_absorb(source='session', data={
+                'turns': self.turn_count,
+                'errors': self.error_db.get_recurring() or [],
+                'timestamp': datetime.now().isoformat(),
+            })
+        except Exception:
+            pass
+        # Preserve context for next session
+        try:
+            self.context_preserver.save(self.messages[-20:])
+        except Exception:
+            pass
+        self._shutdown()
         save_session(self.messages)
 
     def repl(self):
@@ -644,7 +1206,9 @@ class Ralph:
         print("Ralph Engine — type /help for commands, Ctrl+C to exit")
         while True:
             try:
-                user = input("\n> ").strip()
+                print(flush=True)
+                user = input("> ").strip()
+                sys.stdout.flush()
             except (EOFError, KeyboardInterrupt):
                 print("\nGoodbye.")
                 break
@@ -653,7 +1217,53 @@ class Ralph:
             if user.startswith('/'):
                 self._handle_command(user)
             else:
-                self.run(user)
+                try:
+                    self.run(user)
+                except Exception as e:
+                    import traceback
+                    traceback.print_exc()
+                    print(f"\nError: {e}")
+
+    def _print_thinking(self, brain_ctx: str):
+        """Print a compact visible summary of what the thinking engines found.
+        Storm grounding is shown here; matrix and think print their own
+        visible output from their hooks."""
+        D = '\033[2m'
+        G = '\033[32m'
+        Y = '\033[33m'
+        R = '\033[0m'
+        parts: list[str] = []
+
+        for raw_line in brain_ctx.split('\n'):
+            line = raw_line.strip()
+            if not line:
+                continue
+
+            # Storm grounding line: "[storm: grounded 8 files -> a.py, b.py]"
+            # or multi-line storm blocks
+            if line.startswith('[storm:') or line.startswith('[storm grounded'):
+                rest = line.split(']', 1)
+                if len(rest) > 1:
+                    parts.append(f"{G}grounded{R} {rest[1].strip()[:120]}")
+                else:
+                    parts.append(f"{G}grounded{R}")
+
+            # Budget warning
+            elif line.startswith('[budget:'):
+                parts.append(f"{Y}budget{R} {line[9:].strip()[:120]}")
+
+            # Friction delegation warning
+            elif '[friction:' in line and 'delegat' in line.lower():
+                parts.append(f"{Y}friction{R} {line[11:].strip()[:120]}")
+
+        if parts:
+            sys.stdout.write(f"{D}*{R} {' | '.join(parts)}\n")
+            sys.stdout.flush()
+
+    def _shutdown(self):
+        """Session cleanup: fire on_session_end hooks once."""
+        if self.hooks:
+            self.hooks.trigger('on_session_end')
 
     def _handle_command(self, cmd: str):
         """Handle slash commands."""

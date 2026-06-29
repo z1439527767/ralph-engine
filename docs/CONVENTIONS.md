@@ -83,26 +83,29 @@ src/
 ├── selftest.py          # 自測框架
 ├── matrix.py            # 矩陣引擎
 ├── rules.py             # 確定性約束
-├── diagnose.py          # 診斷引擎
-├── plan.py              # 任務規劃
-├── diverge.py           # 發散探索
 ├── audit.py             # 審計日誌
 ├── memory.py            # 項目記憶
-├── compact.py           # 上下文壓縮
+├── efficiency.py        # 效率（Token/快取/壓縮/費用）
+├── friction.py          # 摩擦分析
+├── autonomy.py          # 自主決策
+├── storm.py             # Storm 接地引擎
+├── codegraph.py         # 程式碼知識圖譜
 ├── lang.py              # 語言檢測
 ├── cost.py              # 費用追蹤
-├── workspace.py         # 工作區感知
 ├── enforce/
 │   ├── __init__.py      # 導出 PreGate/PostGate/Verify/ComplianceTracker
 │   ├── gates.py         # 前後門
 │   ├── verify.py        # 語法/引用驗證
-│   └── compliance.py    # 跨會話合規
+│   ├── compliance.py    # 跨會話合規
+│   └── conventions.py   # 10 條規範檢查器
 └── tools/
     ├── __init__.py      # 工具層標記
     ├── registry.py      # 14 個工具 Schema
     ├── web.py           # WebSearch + WebFetch
     ├── parallel.py      # MultiRead + FileIndex
-    └── diffview.py      # Diff 查看
+    ├── lsp.py           # 符號索引 + 交叉引用
+    ├── exec.py          # 安全代碼執行
+    └── git.py           # Git 操作
 ```
 
 ### 模組大小限制
@@ -138,3 +141,24 @@ src/
 | mutable default arg | 隱藏 bug | `def f(x=None): x = x or []` |
 | `from x import *` | 污染命名空間 | 明確導入 |
 | emoji 在程式碼 | Windows 終端 | ASCII 或省略 |
+
+## 自動化規範檢查
+
+`src/enforce/conventions.py` — `ConventionChecker` 類：
+- **NO-BARE-EXCEPT** (error): 裸 `except:` 捕獲 KeyboardInterrupt
+- **BROAD-EXCEPT-NO-LOG** (warning): `except Exception` 沒有記錄/重新拋出
+- **NO-GLOBAL** (warning): `global` 關鍵字修改模組級狀態
+- **NO-STAR-IMPORT** (error): `from x import *` 污染命名空間
+- **NO-PRINT-IN-SRC** (warning): src/ 中的 `print()` 應返回字串給 core
+- **FILE-TOO-LARGE** (warning): 超過 700 行，應拆分
+- **NO-EMOJI** (warning): 表情符號，Windows 終端不支援
+- **MUTABLE-DEFAULT** (warning): 可變預設參數
+- **MISSING-DOCSTRING** (info): 公開函數/類缺少 docstring
+- **DEEP-NESTING** (info): 巢狀超過 3 層
+
+使用:
+```bash
+python -c "from src.enforce import lint_summary; print(lint_summary())"
+```
+
+門禁集成: 每次 Edit/Write/SafeEdit 自動掃描，error 級別阻擋提交。

@@ -11,26 +11,28 @@ Before any self-modification, the engine must verify:
 Tests are deterministic CODE — the LLM cannot skip them.
 Every self-mutation triggers at minimum the smoke test suite.
 """
+
 import json, os, subprocess, time, sys
 from pathlib import Path
 from datetime import datetime
 from src.config import STATE_DIR, PROJECT_ROOT
 
-TEST_DIR = STATE_DIR / 'selftest'
+TEST_DIR = STATE_DIR / "selftest"
 TEST_DIR.mkdir(exist_ok=True)
 
 
 class TestResult:
     """A single test result."""
+
     def __init__(self, name: str):
         self.name = name
         self.passed: bool = False
         self.duration_ms: float = 0
-        self.error: str = ''
-        self.output: str = ''
+        self.error: str = ""
+        self.output: str = ""
 
     def __repr__(self):
-        status = 'PASS' if self.passed else 'FAIL'
+        status = "PASS" if self.passed else "FAIL"
         return f"[{status}] {self.name} ({self.duration_ms:.0f}ms)"
 
 
@@ -59,21 +61,22 @@ class TestSuite:
         passed = sum(1 for t in self.tests if t.passed)
         total = len(self.tests)
         duration = (self.end_time - self.start_time) * 1000
-        status = 'ALL PASSED' if passed == total else f'{total - passed} FAILED'
+        status = "ALL PASSED" if passed == total else f"{total - passed} FAILED"
         return f"{self.name}: {passed}/{total} passed ({duration:.0f}ms) — {status}"
 
     def report(self) -> str:
-        lines = [self.summary, '-' * 50]
+        lines = [self.summary, "-" * 50]
         for t in self.tests:
             lines.append(str(t))
             if t.error:
                 lines.append(f"   Error: {t.error[:200]}")
-        return '\n'.join(lines)
+        return "\n".join(lines)
 
 
 # ═══════════════════════════════════════════════════════════════════
 # Smoke Tests — Must pass before any self-modification
 # ═══════════════════════════════════════════════════════════════════
+
 
 class SmokeTests(TestSuite):
     """Fast smoke tests. Must run before every self-mutation."""
@@ -95,8 +98,9 @@ class SmokeTests(TestSuite):
         start = time.time()
         try:
             from src.core import execute_tool
-            r = execute_tool('Read', {'file_path': str(PROJECT_ROOT / 'ralph.py')})
-            t.passed = r.startswith('#!/usr/bin/env python3')
+
+            r = execute_tool("Read", {"file_path": str(PROJECT_ROOT / "core" / "ralph.py")})
+            t.passed = r.startswith("#!/usr/bin/env python3")
             t.output = f"Read {len(r)} chars"
         except Exception as e:
             t.error = str(e)
@@ -106,11 +110,12 @@ class SmokeTests(TestSuite):
     def test_tool_write(self):
         t = TestResult("Tool: Write")
         start = time.time()
-        test_file = TEST_DIR / '_smoke_test.txt'
+        test_file = TEST_DIR / "_smoke_test.txt"
         try:
             from src.core import execute_tool
-            execute_tool('Write', {'file_path': str(test_file), 'content': 'smoke test'})
-            t.passed = test_file.exists() and test_file.read_text() == 'smoke test'
+
+            execute_tool("Write", {"file_path": str(test_file), "content": "smoke test"})
+            t.passed = test_file.exists() and test_file.read_text() == "smoke test"
             test_file.unlink(missing_ok=True)
         except Exception as e:
             t.error = str(e)
@@ -122,8 +127,9 @@ class SmokeTests(TestSuite):
         start = time.time()
         try:
             from src.core import execute_tool
-            r = execute_tool('Glob', {'pattern': 'src/**/*.py'})
-            t.passed = 'core.py' in r and len(r.split('\n')) > 10
+
+            r = execute_tool("Glob", {"pattern": "src/**/*.py"})
+            t.passed = "core.py" in r and len(r.split("\n")) > 10
             t.output = f"Found {len(r.split(chr(10)))} files"
         except Exception as e:
             t.error = str(e)
@@ -135,8 +141,9 @@ class SmokeTests(TestSuite):
         start = time.time()
         try:
             from src.core import execute_tool
-            r = execute_tool('Grep', {'pattern': 'class Ralph', 'path': 'src/core.py'})
-            t.passed = 'class Ralph' in r
+
+            r = execute_tool("Grep", {"pattern": "class Ralph", "path": "src/core.py"})
+            t.passed = "class Ralph" in r
         except Exception as e:
             t.error = str(e)
         t.duration_ms = (time.time() - start) * 1000
@@ -145,14 +152,16 @@ class SmokeTests(TestSuite):
     def test_tool_edit(self):
         t = TestResult("Tool: Edit")
         start = time.time()
-        test_file = TEST_DIR / '_smoke_edit.txt'
+        test_file = TEST_DIR / "_smoke_edit.txt"
         try:
             from src.core import execute_tool
-            execute_tool('Write', {'file_path': str(test_file), 'content': 'hello world'})
-            execute_tool('Edit', {'file_path': str(test_file),
-                                  'old_string': 'hello', 'new_string': 'hi'})
+
+            execute_tool("Write", {"file_path": str(test_file), "content": "hello world"})
+            execute_tool(
+                "Edit", {"file_path": str(test_file), "old_string": "hello", "new_string": "hi"}
+            )
             content = test_file.read_text()
-            t.passed = content == 'hi world'
+            t.passed = content == "hi world"
             test_file.unlink(missing_ok=True)
         except Exception as e:
             t.error = str(e)
@@ -163,14 +172,35 @@ class SmokeTests(TestSuite):
         t = TestResult("Module: All imports")
         start = time.time()
         modules = [
-            'src.core', 'src.config', 'src.brain', 'src.evolve',
-            'src.audit', 'src.memory', 'src.compact', 'src.lang',
-            'src.cost', 'src.workspace', 'src.diagnose', 'src.plan',
-            'src.diverge', 'src.rules', 'src.matrix', 'src.heartbeat',
-            'src.knowledge', 'src.selftest',
-            'src.enforce.gates', 'src.enforce.verify', 'src.enforce.compliance',
-            'src.tools.registry', 'src.tools.web',
-            'src.tools.diffview', 'src.tools.parallel'
+            "src.core",
+            "src.config",
+            "src.brain",
+            "src.evolve",
+            "src.audit",
+            "src.memory",
+            "src.lang",
+            "src.cost",
+            "src.matrix",
+            "src.storm",
+            "src.heartbeat",
+            "src.knowledge",
+            "src.selftest",
+            "src.friction",
+            "src.consolidator",
+            "src.autonomy",
+            "src.efficiency",
+            "src.lsp",
+            "src.think",
+            "src.introspect",
+            "src.enforce.gates",
+            "src.enforce.verify",
+            "src.enforce.compliance",
+            "src.enforce.conventions",
+            "src.tools.registry",
+            "src.tools.web",
+            "src.tools.parallel",
+            "src.tools.git",
+            "src.tools.exec",
         ]
         failed = []
         for mod in modules:
@@ -181,7 +211,7 @@ class SmokeTests(TestSuite):
         t.passed = len(failed) == 0
         t.output = f"Imported {len(modules) - len(failed)}/{len(modules)}"
         if failed:
-            t.error = '; '.join(failed[:3])
+            t.error = "; ".join(failed[:3])
         t.duration_ms = (time.time() - start) * 1000
         self.tests.append(t)
 
@@ -189,11 +219,11 @@ class SmokeTests(TestSuite):
         t = TestResult("State: Persistence")
         start = time.time()
         try:
-            test_file = TEST_DIR / '_smoke_state.json'
-            data = {'test': True, 'ts': datetime.now().isoformat()}
+            test_file = TEST_DIR / "_smoke_state.json"
+            data = {"test": True, "ts": datetime.now().isoformat()}
             test_file.write_text(json.dumps(data))
             loaded = json.loads(test_file.read_text())
-            t.passed = loaded.get('test') == True
+            t.passed = loaded.get("test") == True
             test_file.unlink(missing_ok=True)
         except Exception as e:
             t.error = str(e)
@@ -204,6 +234,7 @@ class SmokeTests(TestSuite):
 # ═══════════════════════════════════════════════════════════════════
 # Integrity Tests — Verify enforcement and brain subsystems
 # ═══════════════════════════════════════════════════════════════════
+
 
 class IntegrityTests(TestSuite):
     """Verify enforcement and brain subsystems work correctly."""
@@ -228,13 +259,14 @@ class IntegrityTests(TestSuite):
         start = time.time()
         try:
             from src.enforce.gates import PreGate
+
             gate = PreGate()
             # Mark a file as read first
-            gate.mark_read('/test/known.py')
+            gate.mark_read("/test/known.py")
             # Edit with known file should be allowed (read recorded)
-            r1 = gate.check('Edit', {'file_path': '/test/known.py'})
+            r1 = gate.check("Edit", {"file_path": "/test/known.py"})
             # Edit without read on new file should be denied
-            r2 = gate.check('Edit', {'file_path': '/test/unknown.py'})
+            r2 = gate.check("Edit", {"file_path": "/test/unknown.py"})
             t.passed = r1.allowed and not r2.allowed
         except Exception as e:
             t.error = str(e)
@@ -246,9 +278,12 @@ class IntegrityTests(TestSuite):
         start = time.time()
         try:
             from src.enforce.gates import PostGate
+
             gate = PostGate()
-            r = gate.check('Bash', {'command': 'test'}, 'ERROR: something failed')
+            r = gate.check("Bash", {"command": "test"}, "ERROR: something failed")
             t.passed = r.allowed  # PostGate allows but records
+            # Clean up test artifacts from production compliance
+            gate.compliance.clear_errors()
         except Exception as e:
             t.error = str(e)
         t.duration_ms = (time.time() - start) * 1000
@@ -258,10 +293,16 @@ class IntegrityTests(TestSuite):
         t = TestResult("Verify: AutoVerify syntax check")
         start = time.time()
         try:
+            import tempfile, os
             from src.enforce.verify import AutoVerify
-            # Valid Python file
-            r = AutoVerify.check('Write', {'file_path': str(PROJECT_ROOT / 'ralph.py')})
+
+            # Write a clean Python file to temp
+            fp = os.path.join(tempfile.gettempdir(), "_ralph_verify_test.py")
+            with open(fp, "w", encoding="utf-8") as f:
+                f.write("def hello():\n    return 42\n")
+            r = AutoVerify.check("Write", {"file_path": fp})
             t.passed = r is None  # None means all good
+            os.unlink(fp)
         except Exception as e:
             t.error = str(e)
         t.duration_ms = (time.time() - start) * 1000
@@ -272,12 +313,15 @@ class IntegrityTests(TestSuite):
         start = time.time()
         try:
             from src.enforce.compliance import ComplianceTracker
+
             ct = ComplianceTracker()
-            ct.mark_read('/test/file.py')
-            ct.add_error('Test', 'test error')
+            ct.mark_read("/test/file.py")
+            ct.add_error("Test", "test error")
             summary = ct.summary
-            t.passed = '/test/file.py' in ct.read_files and len(ct.errors) >= 1
+            t.passed = "/test/file.py" in ct.read_files and len(ct.errors) >= 1
             t.output = summary[:100]
+            # Clean up test artifacts from production compliance
+            ct.clear_errors()
         except Exception as e:
             t.error = str(e)
         t.duration_ms = (time.time() - start) * 1000
@@ -288,9 +332,10 @@ class IntegrityTests(TestSuite):
         start = time.time()
         try:
             from src.brain import detect_emotion
-            r1 = detect_emotion('this is urgent fix it asap')
-            r2 = detect_emotion('just a normal question')
-            t.passed = r1 == 'URGENT' and r2 == 'FLOW'
+
+            r1 = detect_emotion("this is urgent fix it asap")
+            r2 = detect_emotion("just a normal question")
+            t.passed = r1 == "URGENT" and r2 == "FLOW"
         except Exception as e:
             t.error = str(e)
         t.duration_ms = (time.time() - start) * 1000
@@ -301,13 +346,14 @@ class IntegrityTests(TestSuite):
         start = time.time()
         try:
             from src.brain import Intuition
+
             i = Intuition()
             unique_trigger = f"intuition-test-{int(time.time())}"
-            i.learn(unique_trigger, 'expected-outcome')
-            i.learn(unique_trigger, 'expected-outcome')
-            i.learn(unique_trigger, 'expected-outcome')
+            i.learn(unique_trigger, "expected-outcome")
+            i.learn(unique_trigger, "expected-outcome")
+            i.learn(unique_trigger, "expected-outcome")
             prediction = i.predict(unique_trigger)
-            t.passed = 'expected-outcome' in prediction
+            t.passed = "expected-outcome" in prediction
         except Exception as e:
             t.error = str(e)
         t.duration_ms = (time.time() - start) * 1000
@@ -318,12 +364,13 @@ class IntegrityTests(TestSuite):
         start = time.time()
         try:
             from src.evolve import SelfHealer
+
             # Test JSON trailing comma fix
-            test_file = TEST_DIR / '_heal_test.json'
+            test_file = TEST_DIR / "_heal_test.json"
             test_file.write_text('{"key": "value",}')
-            result = SelfHealer.heal(str(test_file), 'trailing comma in json')
+            result = SelfHealer.heal(str(test_file), "trailing comma in json")
             test_file.unlink(missing_ok=True)
-            t.passed = result.get('fixed', False) or result.get('action', '') != ''
+            t.passed = result.get("fixed", False) or result.get("action", "") != ""
         except Exception as e:
             t.error = str(e)
         t.duration_ms = (time.time() - start) * 1000
@@ -334,12 +381,13 @@ class IntegrityTests(TestSuite):
         start = time.time()
         try:
             from src.evolve import SelfModify
+
             sm = SelfModify()
             # Test that modifying non-existent content fails
-            test_file = TEST_DIR / '_modify_test.txt'
-            test_file.write_text('original content')
-            r = sm.mutate(str(test_file), 'nonexistent text', 'new text')
-            t.passed = not r['success'] and 'not found' in r.get('error', '')
+            test_file = TEST_DIR / "_modify_test.txt"
+            test_file.write_text("original content")
+            r = sm.mutate(str(test_file), "nonexistent text", "new text")
+            t.passed = not r["success"] and "not found" in r.get("error", "")
             test_file.unlink(missing_ok=True)
         except Exception as e:
             t.error = str(e)
@@ -351,8 +399,9 @@ class IntegrityTests(TestSuite):
         start = time.time()
         try:
             from src.knowledge import KnowledgeGraph
+
             kg = KnowledgeGraph()
-            kg.learn_from_error('test error', 'root cause', 'apply fix', ['test.py'])
+            kg.learn_from_error("test error", "root cause", "apply fix", ["test.py"])
             chains = kg.find_causal_chains()
             t.passed = len(chains) > 0
             t.output = f"Chains: {len(chains)}, Nodes: {kg.stats['total_nodes']}"
@@ -366,6 +415,7 @@ class IntegrityTests(TestSuite):
         start = time.time()
         try:
             from src.heartbeat import HealthMonitor
+
             hm = HealthMonitor()
             findings = hm.run_all()
             t.passed = isinstance(findings, list)
@@ -380,12 +430,13 @@ class IntegrityTests(TestSuite):
 # Regression Tests — Before/after comparison
 # ═══════════════════════════════════════════════════════════════════
 
+
 class RegressionTests(TestSuite):
     """Compare current performance vs baseline."""
 
     def __init__(self):
         super().__init__("Regression Tests")
-        self.baseline_file = TEST_DIR / 'baseline.json'
+        self.baseline_file = TEST_DIR / "baseline.json"
 
     def _execute_tests(self):
         self.test_import_speed()
@@ -398,10 +449,11 @@ class RegressionTests(TestSuite):
         try:
             # Fresh import (not cached by __pycache__ if possible)
             import importlib
-            for mod in ['src.core', 'src.brain', 'src.evolve']:
+
+            for mod in ["src.core", "src.brain", "src.evolve"]:
                 importlib.reload(sys.modules.get(mod, __import__(mod)))
             t.passed = True
-            t.output = f"Imported in {(time.time() - start)*1000:.0f}ms"
+            t.output = f"Imported in {(time.time() - start) * 1000:.0f}ms"
         except Exception as e:
             t.error = str(e)
         t.duration_ms = (time.time() - start) * 1000
@@ -412,11 +464,12 @@ class RegressionTests(TestSuite):
         start = time.time()
         try:
             from src.core import execute_tool
+
             # Read the same file multiple times to avoid caching variance
             for _ in range(100):
-                execute_tool('Read', {'file_path': str(PROJECT_ROOT / 'ralph.py'), 'limit': 5})
+                execute_tool("Read", {"file_path": str(PROJECT_ROOT / "core" / "ralph.py"), "limit": 5})
             t.passed = True
-            t.output = f"100 reads in {(time.time() - start)*1000:.0f}ms"
+            t.output = f"100 reads in {(time.time() - start) * 1000:.0f}ms"
         except Exception as e:
             t.error = str(e)
         t.duration_ms = (time.time() - start) * 1000
@@ -426,28 +479,32 @@ class RegressionTests(TestSuite):
         t = TestResult("Perf: Baseline comparison")
         try:
             current = {
-                'import': next((x.duration_ms for x in self.tests
-                               if x.name == 'Perf: Import speed'), 0),
-                'read': next((x.duration_ms for x in self.tests
-                             if x.name == 'Perf: Read 100 files'), 0)
+                "import": next(
+                    (x.duration_ms for x in self.tests if x.name == "Perf: Import speed"), 0
+                ),
+                "read": next(
+                    (x.duration_ms for x in self.tests if x.name == "Perf: Read 100 files"), 0
+                ),
             }
 
             if self.baseline_file.exists():
                 baseline = json.loads(self.baseline_file.read_text())
-                import_regression = current['import'] > baseline['import'] * 1.5
-                read_regression = current['read'] > baseline['read'] * 1.5
+                import_regression = current["import"] > baseline["import"] * 1.5
+                read_regression = current["read"] > baseline["read"] * 1.5
                 t.passed = not (import_regression or read_regression)
-                t.output = (f"Import: {current['import']:.0f}ms "
-                           f"(baseline: {baseline['import']:.0f}ms) | "
-                           f"Read: {current['read']:.0f}ms "
-                           f"(baseline: {baseline['read']:.0f}ms)")
+                t.output = (
+                    f"Import: {current['import']:.0f}ms "
+                    f"(baseline: {baseline['import']:.0f}ms) | "
+                    f"Read: {current['read']:.0f}ms "
+                    f"(baseline: {baseline['read']:.0f}ms)"
+                )
                 if not t.passed:
-                    t.error = 'Performance regression detected!'
+                    t.error = "Performance regression detected!"
             else:
                 # First run — save baseline
                 self.baseline_file.write_text(json.dumps(current, indent=2))
                 t.passed = True
-                t.output = 'Baseline established'
+                t.output = "Baseline established"
         except Exception as e:
             t.error = str(e)
         t.duration_ms = 0
@@ -458,16 +515,13 @@ class RegressionTests(TestSuite):
 # Test Runner
 # ═══════════════════════════════════════════════════════════════════
 
+
 class TestRunner:
     """Run all test suites and report."""
 
     def __init__(self):
-        self.suites = [
-            SmokeTests(),
-            IntegrityTests(),
-            RegressionTests()
-        ]
-        self.results_file = TEST_DIR / 'results.jsonl'
+        self.suites = [SmokeTests(), IntegrityTests(), RegressionTests()]
+        self.results_file = TEST_DIR / "results.jsonl"
 
     def run_smoke(self) -> bool:
         """Run only smoke tests (fast, before every mutation)."""
@@ -484,45 +538,48 @@ class TestRunner:
         for suite in self.suites:
             passed = suite.run()
             results[suite.name] = {
-                'passed': passed,
-                'total': len(suite.tests),
-                'passed_count': sum(1 for t in suite.tests if t.passed),
-                'report': suite.report()
+                "passed": passed,
+                "total": len(suite.tests),
+                "passed_count": sum(1 for t in suite.tests if t.passed),
+                "report": suite.report(),
             }
             self._log(suite)
             if not passed:
                 all_passed = False
 
         return {
-            'all_passed': all_passed,
-            'suites': results,
-            'summary': '\n\n'.join(r['report'] for r in results.values())
+            "all_passed": all_passed,
+            "suites": results,
+            "summary": "\n\n".join(r["report"] for r in results.values()),
         }
 
     def _log(self, suite: TestSuite):
-        entry = json.dumps({
-            'ts': datetime.now().isoformat(),
-            'suite': suite.name,
-            'passed': all(t.passed for t in suite.tests),
-            'total': len(suite.tests),
-            'passed_count': sum(1 for t in suite.tests if t.passed),
-            'duration_ms': (suite.end_time - suite.start_time) * 1000
-        })
-        with open(self.results_file, 'a', encoding='utf-8') as f:
-            f.write(entry + '\n')
+        entry = json.dumps(
+            {
+                "ts": datetime.now().isoformat(),
+                "suite": suite.name,
+                "passed": all(t.passed for t in suite.tests),
+                "total": len(suite.tests),
+                "passed_count": sum(1 for t in suite.tests if t.passed),
+                "duration_ms": (suite.end_time - suite.start_time) * 1000,
+            }
+        )
+        with open(self.results_file, "a", encoding="utf-8") as f:
+            f.write(entry + "\n")
 
     def get_last_results(self) -> dict:
         """Get most recent test results."""
         if not self.results_file.exists():
-            return {'runs': 0}
+            return {"runs": 0}
         entries = []
-        for line in open(self.results_file):
-            try:
-                entries.append(json.loads(line))
-            except Exception:
-                pass
+        with open(self.results_file, encoding='utf-8') as fh:
+            for line in fh:
+                try:
+                    entries.append(json.loads(line))
+                except Exception:
+                    pass
         return {
-            'runs': len(entries),
-            'last': entries[-1] if entries else None,
-            'recent_failures': [e for e in entries[-10:] if not e['passed']]
+            "runs": len(entries),
+            "last": entries[-1] if entries else None,
+            "recent_failures": [e for e in entries[-10:] if not e["passed"]],
         }

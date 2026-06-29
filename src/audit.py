@@ -86,13 +86,17 @@ def _append(filename: str, entry: dict):
 
 def _count(filename: str) -> int:
     f = AUDIT_DIR / filename
-    return sum(1 for _ in open(f)) if f.exists() else 0
+    if not f.exists():
+        return 0
+    with open(f, encoding='utf-8') as fh:
+        return sum(1 for _ in fh)
 
 
 def _read_all(filename: str) -> list[dict]:
     f = AUDIT_DIR / filename
     if not f.exists(): return []
-    return [json.loads(line) for line in open(f) if line.strip()]
+    with open(f, encoding='utf-8') as fh:
+        return [json.loads(line) for line in fh if line.strip()]
 
 
 def _tail(filename: str, n: int) -> list[dict]:

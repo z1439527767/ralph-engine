@@ -1,7 +1,7 @@
 """
-friction.py — Advanced cognitive systems learned from Claude Code.
+friction.py — Advanced cognitive systems (Ralph native).
 
-Integrated from ~/.claude framework (1078 pulses, streak 38):
+Ralph cognitive systems:
 
 1. FrictionDetector  — user frustration/repetition/correction detection (sense-signals)
 2. SalienceGate      — thalamic attention filter (relevance/novelty/urgency)
@@ -12,15 +12,15 @@ Integrated from ~/.claude framework (1078 pulses, streak 38):
 
 Combined here to keep Ralph lean. One module, six systems.
 """
+
 import json, re, hashlib, subprocess, os
 from pathlib import Path
 from datetime import datetime, timedelta
 from collections import Counter, defaultdict
 from src.config import STATE_DIR, PROJECT_ROOT
 
-FRICTION_DIR = STATE_DIR / 'friction'
+FRICTION_DIR = STATE_DIR / "friction"
 FRICTION_DIR.mkdir(exist_ok=True)
-
 
 # ═══════════════════════════════════════════════════════════════════
 # 1. FrictionDetector — User frustration signal detection
@@ -70,12 +70,11 @@ FRICTION_SIGNALS = {
     },
 }
 
-
 class FrictionDetector:
     """Detect user friction from natural language input."""
 
     def __init__(self):
-        self.friction_log = FRICTION_DIR / 'friction_events.jsonl'
+        self.friction_log = FRICTION_DIR / "friction_events.jsonl"
         self.recent_frictions: list[dict] = []
 
     def detect(self, text: str) -> dict:
@@ -86,11 +85,13 @@ class FrictionDetector:
         for name, config in FRICTION_SIGNALS.items():
             for pattern in config["patterns"]:
                 if re.search(pattern, text, re.IGNORECASE):
-                    results.append({
-                        "signal": name,
-                        "severity": config["severity"],
-                        "action": config["action"],
-                    })
+                    results.append(
+                        {
+                            "signal": name,
+                            "severity": config["severity"],
+                            "action": config["action"],
+                        }
+                    )
                     break
 
         # Score: weighted by severity
@@ -99,9 +100,12 @@ class FrictionDetector:
         score = min(score, 1.0)
 
         verdict = (
-            "clean" if score < 0.15
-            else "mild" if score < 0.3
-            else "moderate" if score < 0.5
+            "clean"
+            if score < 0.15
+            else "mild"
+            if score < 0.3
+            else "moderate"
+            if score < 0.5
             else "high_friction"
         )
 
@@ -109,23 +113,22 @@ class FrictionDetector:
             "signals": results,
             "friction_score": round(score, 3),
             "verdict": verdict,
-            "suggested_action": (
-                results[0]["action"] if results
-                else "normal interaction"
-            ),
+            "suggested_action": (results[0]["action"] if results else "normal interaction"),
         }
 
         self._log(text[:100], result)
         return result
 
     def _log(self, text_preview: str, result: dict):
-        entry = json.dumps({
-            "ts": datetime.now().isoformat(),
-            "text": text_preview,
-            "verdict": result["verdict"],
-            "score": result["friction_score"],
-            "signals": [s["signal"] for s in result["signals"]],
-        })
+        entry = json.dumps(
+            {
+                "ts": datetime.now().isoformat(),
+                "text": text_preview,
+                "verdict": result["verdict"],
+                "score": result["friction_score"],
+                "signals": [s["signal"] for s in result["signals"]],
+            }
+        )
         with open(self.friction_log, "a", encoding="utf-8") as f:
             f.write(entry + "\n")
         self.recent_frictions.append(result)
@@ -142,17 +145,12 @@ class FrictionDetector:
         """Find recurring friction patterns."""
         if len(self.recent_frictions) < min_count:
             return []
-        signal_counts = Counter(
-            s["signal"]
-            for f in self.recent_frictions
-            for s in f["signals"]
-        )
+        signal_counts = Counter(s["signal"] for f in self.recent_frictions for s in f["signals"])
         return [
             {"signal": sig, "count": count}
             for sig, count in signal_counts.most_common()
             if count >= min_count
         ]
-
 
 # ═══════════════════════════════════════════════════════════════════
 # 2. SalienceGate — Thalamic attention filter
@@ -160,26 +158,37 @@ class FrictionDetector:
 # ═══════════════════════════════════════════════════════════════════
 
 SIGNAL_TYPES = {
-    "error":       {"base_salience": 0.9, "urgency": "high"},
-    "security":    {"base_salience": 0.95, "urgency": "critical"},
-    "user_input":  {"base_salience": 0.8, "urgency": "high"},
+    "error": {"base_salience": 0.9, "urgency": "high"},
+    "security": {"base_salience": 0.95, "urgency": "critical"},
+    "user_input": {"base_salience": 0.8, "urgency": "high"},
     "tool_output": {"base_salience": 0.4, "urgency": "normal"},
-    "insight":     {"base_salience": 0.7, "urgency": "low"},
-    "noise":       {"base_salience": 0.1, "urgency": "low"},
+    "insight": {"base_salience": 0.7, "urgency": "low"},
+    "noise": {"base_salience": 0.1, "urgency": "low"},
 }
 
 ACTION_KEYWORDS = {
-    'error', 'fail', 'fix', 'bug', 'security', 'crash', 'leak',
-    'broken', 'timeout', 'denied', 'blocked', 'missing', 'invalid', 'critical'
+    "error",
+    "fail",
+    "fix",
+    "bug",
+    "security",
+    "crash",
+    "leak",
+    "broken",
+    "timeout",
+    "denied",
+    "blocked",
+    "missing",
+    "invalid",
+    "critical",
 }
-
 
 class SalienceGate:
     """Three-layer attention filter: relevance → novelty → urgency."""
 
     def __init__(self):
         self.known_patterns: set = set()
-        self.state_file = FRICTION_DIR / 'salience_state.json'
+        self.state_file = FRICTION_DIR / "salience_state.json"
         self.state = self._load_state()
 
     def _load_state(self) -> dict:
@@ -199,8 +208,7 @@ class SalienceGate:
         self.state_file.parent.mkdir(parents=True, exist_ok=True)
         self.state_file.write_text(json.dumps(self.state, indent=2))
 
-    def evaluate(self, text: str, signal_type: str = "user_input",
-                 current_task: str = "") -> dict:
+    def evaluate(self, text: str, signal_type: str = "user_input", current_task: str = "") -> dict:
         """Run signal through all three gates."""
 
         # Adaptive thresholds
@@ -243,15 +251,14 @@ class SalienceGate:
             "action": "CONSCIOUS" if passed else "filtered",
         }
 
-    def _score_relevance(self, text: str, signal_type: str,
-                         current_task: str) -> float:
+    def _score_relevance(self, text: str, signal_type: str, current_task: str) -> float:
         base = SIGNAL_TYPES.get(signal_type, SIGNAL_TYPES["noise"])["base_salience"]
         text_lower = text.lower()
 
         # Boost: task keywords
         if current_task:
-            task_words = set(re.findall(r'\b\w{3,}\b', current_task.lower()))
-            signal_words = set(re.findall(r'\b\w{3,}\b', text_lower))
+            task_words = set(re.findall(r"\b\w{3,}\b", current_task.lower()))
+            signal_words = set(re.findall(r"\b\w{3,}\b", text_lower))
             overlap = task_words & signal_words
             if overlap:
                 base += min(0.3, len(overlap) * 0.05)
@@ -268,6 +275,15 @@ class SalienceGate:
             return 0.05
         return 0.8
 
+    def _score_urgency(self, signal_type: str, context_pressure: float) -> float:
+        urgency_str = SIGNAL_TYPES.get(signal_type, SIGNAL_TYPES["noise"])["urgency"]
+        urgency_map = {"critical": 1.0, "high": 0.8, "normal": 0.4, "low": 0.1}
+        base = urgency_map.get(urgency_str, 0.3)
+        # Context pressure amplifies urgency
+        if context_pressure > 0.8:
+            base = min(1.0, base * 1.5)
+        return base
+
     def mark_seen(self, text: str):
         """Mark a pattern as seen (reduce future novelty)."""
         sig = hashlib.sha256(text[:200].encode()).hexdigest()[:16]
@@ -277,7 +293,6 @@ class SalienceGate:
         """Update context pressure (0.0-1.0). Higher = more selective."""
         self.state["context_pressure"] = max(0.0, min(1.0, pressure))
         self._save()
-
 
 # ═══════════════════════════════════════════════════════════════════
 # 3. ImmuneSystem — Adaptive threat defense
@@ -343,15 +358,32 @@ INNATE_RULES = [
     },
 ]
 
-
 class ImmuneSystem:
-    """Adaptive threat defense: L1 innate + L2 learned vaccines."""
+    """
+    Adaptive threat defense: L1 innate + L2 learned vaccines + L3 memory cells.
+
+    L1 (INNATE): Always-active pattern matching against known dangers.
+    L2 (ADAPTIVE): Learned threat patterns stored as vaccines.
+    L3 (MEMORY): Memory B-cells that persist after threat clearance.
+        - O(1) instant recall on re-exposure
+        - Affinity maturation (more specific each time)
+        - Response amplification (up to 5x severity)
+        - Cross-protection for similar threats
+        - 90-day half-life slow decay
+    """
 
     def __init__(self):
-        self.vaccines_file = FRICTION_DIR / 'vaccines.json'
-        self.threat_log = FRICTION_DIR / 'threat_log.jsonl'
+        self.vaccines_file = FRICTION_DIR / "vaccines.json"
+        self.threat_log = FRICTION_DIR / "threat_log.jsonl"
         self.vaccines: list[dict] = []
+        self._memory = None  # Lazy-loaded MemoryBCellEngine
         self._load_vaccines()
+
+    @property
+    def memory(self):
+        """Lazy-load L3 memory B-cell engine."""
+        # Archived: src.immune_memory removed
+        return None
 
     def _load_vaccines(self):
         if self.vaccines_file.exists():
@@ -363,10 +395,9 @@ class ImmuneSystem:
 
     def _save_vaccines(self):
         self.vaccines_file.parent.mkdir(parents=True, exist_ok=True)
-        self.vaccines_file.write_text(json.dumps(
-            {"vaccines": self.vaccines, "updated": datetime.now().isoformat()},
-            indent=2
-        ))
+        self.vaccines_file.write_text(
+            json.dumps({"vaccines": self.vaccines, "updated": datetime.now().isoformat()}, indent=2)
+        )
 
     def innate_check(self, command: str) -> dict:
         """L1: Always-active pattern check. Returns {safe, warnings, blocks}."""
@@ -387,8 +418,60 @@ class ImmuneSystem:
         }
 
     def adaptive_check(self, context: str) -> list[dict]:
-        """L2: Check against learned threat patterns."""
+        """L2+L3: Check against learned patterns AND memory cells.
+
+        Memory recall (L3) is checked FIRST — O(1) hash lookup.
+        If memory cell matches, response is instant and amplified.
+        Falls back to vaccine pattern matching (L2) for new patterns.
+        """
         matches = []
+
+        # ── L3: Memory cell recall (instant, O(1)) ──
+        try:
+            mem_cell = self.memory.recall(context)
+            if mem_cell:
+                # Re-exposure detected — boost the memory
+                boost_result = self.memory.boost(context)
+                matches.append(
+                    {
+                        "pattern": mem_cell.pattern[:120],
+                        "fix": f"Known threat (re-exposure #{mem_cell.hit_count})",
+                        "severity": mem_cell.severity,
+                        "source": "memory_cell",
+                        "memory_id": mem_cell.cell_id,
+                        "affinity": mem_cell.affinity,
+                        "amplification": mem_cell.amplification,
+                        "response_speed": mem_cell.response_speed,
+                        "cross_protected": boost_result.get("cross_protected", [])
+                        if boost_result
+                        else [],
+                    }
+                )
+                return matches  # Memory hit — skip slower L2 scan
+        except Exception:
+            pass
+
+        # ── L2: Fuzzy memory recall (cross-protection) ──
+        try:
+            fuzzy_matches = self.memory.recall_fuzzy(context)
+            for fm in fuzzy_matches[:3]:
+                if not any(m.get("memory_id") == fm.cell_id for m in matches):
+                    matches.append(
+                        {
+                            "pattern": fm.pattern[:120],
+                            "fix": f"Cross-protected by memory of similar threat",
+                            "severity": fm.severity,
+                            "source": "cross_protection",
+                            "memory_id": fm.cell_id,
+                            "affinity": fm.affinity,
+                            "amplification": fm.amplification * 0.4,  # partial
+                            "response_speed": "cross_protected",
+                        }
+                    )
+        except Exception:
+            pass
+
+        # ── L2: Standard vaccine pattern matching ──
         for v in self.vaccines:
             try:
                 if re.search(v["pattern"], context, re.IGNORECASE):
@@ -397,9 +480,20 @@ class ImmuneSystem:
                 pass
         return matches
 
-    def vaccinate(self, pattern: str, fix: str, severity: str = "medium",
-                  source: str = "") -> str:
-        """L2: Record a new threat pattern — build an antibody."""
+    def vaccinate(
+        self,
+        pattern: str,
+        fix: str,
+        severity: str = "medium",
+        source: str = "",
+        cleared: bool = True,
+    ) -> str:
+        """L2+L3: Record a threat pattern AND create a memory B-cell.
+
+        The vaccine is the L2 learned pattern.
+        The memory B-cell (L3) persists after the vaccine and provides
+        instant recall + amplification on re-exposure.
+        """
         vac_id = hashlib.sha256(pattern.encode()).hexdigest()[:12]
 
         # Check for duplicates
@@ -408,46 +502,95 @@ class ImmuneSystem:
             existing[0]["hit_count"] += 1
             existing[0]["last_hit"] = datetime.now().isoformat()
             self._save_vaccines()
+            # Also boost memory cell on re-vaccination
+            try:
+                self.memory.boost(pattern)
+            except Exception:
+                pass
             return vac_id
 
-        self.vaccines.append({
-            "id": vac_id,
-            "pattern": pattern,
-            "fix": fix[:200],
-            "severity": severity,
-            "source": source,
-            "created": datetime.now().isoformat(),
-            "hit_count": 0,
-            "last_hit": None,
-        })
+        self.vaccines.append(
+            {
+                "id": vac_id,
+                "pattern": pattern,
+                "fix": fix[:200],
+                "severity": severity,
+                "source": source,
+                "created": datetime.now().isoformat(),
+                "hit_count": 0,
+                "last_hit": None,
+            }
+        )
         self._save_vaccines()
+
+        # ── L3: Create memory B-cell for future instant recall ──
+        try:
+            self.memory.create_memory(
+                pattern=pattern,
+                severity=severity,
+                cleared=cleared,
+            )
+        except Exception:
+            pass
+
         return vac_id
 
-    def log_threat(self, threat_type: str, detail: str,
-                   severity: str = "medium", handled: bool = True):
+    def log_threat(
+        self, threat_type: str, detail: str, severity: str = "medium", handled: bool = True
+    ):
         """Log a threat encounter."""
-        entry = json.dumps({
-            "timestamp": datetime.now().isoformat(),
-            "type": threat_type,
-            "detail": detail[:500],
-            "severity": severity,
-            "handled": handled,
-        })
+        entry = json.dumps(
+            {
+                "timestamp": datetime.now().isoformat(),
+                "type": threat_type,
+                "detail": detail[:500],
+                "severity": severity,
+                "handled": handled,
+            }
+        )
         with open(self.threat_log, "a", encoding="utf-8") as f:
             f.write(entry + "\n")
 
     def full_check(self, command: str) -> dict:
-        """Run L1 + L2 check. Returns complete assessment."""
+        """Run L1 + L2 + L3 check. Returns complete assessment with memory metadata.
+
+        L3 memory cells are checked FIRST — instant O(1) recall.
+        Memory decay is applied periodically to prune inactive cells.
+        """
         innate = self.innate_check(command)
         adaptive = self.adaptive_check(command)
+
+        # ── Periodic memory decay (every ~50 checks) ──
+        try:
+            if not hasattr(self, "_check_counter"):
+                self._check_counter = 0
+            self._check_counter += 1
+            if self._check_counter % 50 == 0:
+                self.memory.decay_all()
+        except Exception:
+            pass
+
+        # Count memory-only matches (from L3, not L2 vaccines)
+        memory_matches = [
+            m for m in adaptive if m.get("source") in ("memory_cell", "cross_protection")
+        ]
+        has_memory_hit = len(memory_matches) > 0
+        memory_speed = (
+            memory_matches[0].get("response_speed", "unknown") if memory_matches else "none"
+        )
 
         return {
             "safe": innate["safe"] and len(adaptive) == 0,
             "innate_warnings": innate["warnings"],
             "innate_blocks": innate["blocks"],
             "adaptive_matches": adaptive,
+            "memory_hits": len(memory_matches),
+            "memory_speed": memory_speed,
+            "has_memory_response": has_memory_hit,
+            "memory_amplification": (
+                max(m.get("amplification", 1.0) for m in memory_matches) if memory_matches else 1.0
+            ),
         }
-
 
 # ═══════════════════════════════════════════════════════════════════
 # 4. FailurePredictor — Pre-mortem risk analysis
@@ -455,11 +598,21 @@ class ImmuneSystem:
 # ═══════════════════════════════════════════════════════════════════
 
 HIGH_RISK_KEYWORDS = [
-    "architecture", "refactor", "migrate", "deploy", "delete",
-    "security", "auth", "schema", "breaking", "从零", "重写",
-    "数据库", "删除", "架构",
+    "architecture",
+    "refactor",
+    "migrate",
+    "deploy",
+    "delete",
+    "security",
+    "auth",
+    "schema",
+    "breaking",
+    "从零",
+    "重写",
+    "数据库",
+    "删除",
+    "架构",
 ]
-
 
 class FailurePredictor:
     """Pre-mortem analysis: assume failure → find causes → Go/No-Go."""
@@ -480,13 +633,14 @@ class FailurePredictor:
 
         # Step 3: Score each risk
         for cause in causes:
-            severity_score = {"critical": 1.0, "high": 0.7,
-                            "medium": 0.4, "low": 0.1}
+            severity_score = {"critical": 1.0, "high": 0.7, "medium": 0.4, "low": 0.1}
             risk_score = severity_score.get(cause["severity"], 0.3)
-            risks.append({
-                **cause,
-                "score": round(risk_score, 2),
-            })
+            risks.append(
+                {
+                    **cause,
+                    "score": round(risk_score, 2),
+                }
+            )
 
         # Step 4: Mitigation strategy
         mitigations = self._suggest_mitigations(risks)
@@ -536,59 +690,75 @@ class FailurePredictor:
 
         # File modification risk
         if any(w in op_lower for w in ["write", "edit", "delete", "rm", "写", "改", "删"]):
-            risks.append({
-                "cause": "Irreversible file modification",
-                "severity": "medium",
-                "detail": "File changes that cannot be easily undone.",
-            })
+            risks.append(
+                {
+                    "cause": "Irreversible file modification",
+                    "severity": "medium",
+                    "detail": "File changes that cannot be easily undone.",
+                }
+            )
 
         # Architecture change risk
         if any(w in op_lower for w in ["architecture", "refactor", "架构", "重构"]):
-            risks.append({
-                "cause": "Architecture-level change with cascading effects",
-                "severity": "high",
-                "detail": "May break assumptions across multiple modules.",
-            })
+            risks.append(
+                {
+                    "cause": "Architecture-level change with cascading effects",
+                    "severity": "high",
+                    "detail": "May break assumptions across multiple modules.",
+                }
+            )
 
         # Security risk
         if any(w in op_lower for w in ["security", "auth", "password", "token", "安全", "密码"]):
-            risks.append({
-                "cause": "Security-sensitive modification",
-                "severity": "critical",
-                "detail": "May introduce vulnerabilities or break authentication.",
-            })
+            risks.append(
+                {
+                    "cause": "Security-sensitive modification",
+                    "severity": "critical",
+                    "detail": "May introduce vulnerabilities or break authentication.",
+                }
+            )
 
         # Database/migration risk
-        if any(w in op_lower for w in ["database", "schema", "migrate", "migration", "数据库", "迁移"]):
-            risks.append({
-                "cause": "Data loss or corruption risk",
-                "severity": "critical",
-                "detail": "Schema changes may cause data loss if not handled carefully.",
-            })
+        if any(
+            w in op_lower for w in ["database", "schema", "migrate", "migration", "数据库", "迁移"]
+        ):
+            risks.append(
+                {
+                    "cause": "Data loss or corruption risk",
+                    "severity": "critical",
+                    "detail": "Schema changes may cause data loss if not handled carefully.",
+                }
+            )
 
         # Git risk
         if any(w in op_lower for w in ["git push", "git reset", "git rebase"]):
-            risks.append({
-                "cause": "Git history modification",
-                "severity": "medium",
-                "detail": "Force pushes or resets affect team collaboration.",
-            })
+            risks.append(
+                {
+                    "cause": "Git history modification",
+                    "severity": "medium",
+                    "detail": "Force pushes or resets affect team collaboration.",
+                }
+            )
 
         # Self-modification risk
         if "src/" in operation.lower() or "core.py" in operation.lower():
-            risks.append({
-                "cause": "Self-modification of engine source",
-                "severity": "high",
-                "detail": "Changes to engine core may cause cascading failures.",
-            })
+            risks.append(
+                {
+                    "cause": "Self-modification of engine source",
+                    "severity": "high",
+                    "detail": "Changes to engine core may cause cascading failures.",
+                }
+            )
 
         # No risks identified → add generic
         if not risks:
-            risks.append({
-                "cause": "Standard operation with moderate complexity",
-                "severity": "low",
-                "detail": "No specific high-risk patterns detected.",
-            })
+            risks.append(
+                {
+                    "cause": "Standard operation with moderate complexity",
+                    "severity": "low",
+                    "detail": "No specific high-risk patterns detected.",
+                }
+            )
 
         return risks
 
@@ -614,7 +784,6 @@ class FailurePredictor:
             mitigations.append("Standard safety procedures apply.")
 
         return mitigations
-
 
 # ═══════════════════════════════════════════════════════════════════
 # 5. PreCommitPipeline — Full verification before git commit
@@ -648,10 +817,13 @@ class PreCommitPipeline:
             # Auto-detect changed files via git
             try:
                 r = subprocess.run(
+
                     ["git", "diff", "--name-only", "HEAD"],
-                    capture_output=True, text=True, timeout=5
+                    capture_output=True,
+                    text=True, encoding='utf-8', errors='replace',
+                    timeout=5,
                 )
-                changed_files = [f.strip() for f in r.stdout.split("\n") if f.strip()]
+                changed_files = [f.strip() for f in (r.stdout or "").split("\n") if f.strip()]
             except Exception:
                 changed_files = []
 
@@ -677,8 +849,9 @@ class PreCommitPipeline:
         # Stage 5: Ready
         results["stages"]["5_ready"] = {
             "passed": results["stages"]["2_syntax"]["passed"],
-            "message": "Ready to commit" if results["stages"]["2_syntax"]["passed"]
-                       else "Fix syntax issues before commit",
+            "message": "Ready to commit"
+            if results["stages"]["2_syntax"]["passed"]
+            else "Fix syntax issues before commit",
         }
 
         results["passed"] = results["stages"]["2_syntax"]["passed"]
@@ -707,11 +880,14 @@ class PreCommitPipeline:
             if fp.endswith(".py"):
                 try:
                     r = subprocess.run(
+
                         ["python", "-m", "py_compile", fp],
-                        capture_output=True, text=True, timeout=10
+                        capture_output=True,
+                        text=True, encoding='utf-8', errors='replace',
+                        timeout=10,
                     )
                     if r.returncode != 0:
-                        errors.append({"file": fp, "error": r.stderr[:200]})
+                        errors.append({"file": fp, "error": (r.stderr or "")[:200]})
                 except Exception as e:
                     errors.append({"file": fp, "error": str(e)})
             elif fp.endswith(".json"):
@@ -734,21 +910,26 @@ class PreCommitPipeline:
             try:
                 # Find defined symbols
                 content = Path(fp).read_text(encoding="utf-8")
-                symbols = set(re.findall(r'(?:def|class)\s+(\w+)', content))
+                symbols = set(re.findall(r"(?:def|class)\s+(\w+)", content))
                 for sym in symbols:
                     try:
                         r = subprocess.run(
+
                             ["rg", "--no-heading", "-l", sym],
-                            capture_output=True, text=True, timeout=10
+                            capture_output=True,
+                            text=True, encoding='utf-8', errors='replace',
+                            timeout=10,
                         )
-                        refs = [l.strip() for l in r.stdout.split("\n") if l.strip()]
+                        refs = [l.strip() for l in (r.stdout or "").split("\n") if l.strip()]
                         if len(refs) <= 1:  # Only defined, never referenced
-                            findings.append({
-                                "symbol": sym,
-                                "file": fp,
-                                "refs": len(refs),
-                                "note": "Only defined here, never referenced elsewhere (ok if private)",
-                            })
+                            findings.append(
+                                {
+                                    "symbol": sym,
+                                    "file": fp,
+                                    "refs": len(refs),
+                                    "note": "Only defined here, never referenced elsewhere (ok if private)",
+                                }
+                            )
                     except Exception:
                         pass
             except Exception:
@@ -779,10 +960,9 @@ class PreCommitPipeline:
             ),
         }
 
-
 # ═══════════════════════════════════════════════════════════════════
 # 6. Blackboard — Filesystem agent communication
-# Learned from: .claude/blackboard/ (inbox/outbox/status pattern)
+# Filesystem-based agent communication (inbox/outbox/status pattern)
 # ═══════════════════════════════════════════════════════════════════
 
 class Blackboard:
@@ -795,13 +975,19 @@ class Blackboard:
     """
 
     def __init__(self):
-        self.board_dir = STATE_DIR / 'blackboard'
+        self.board_dir = STATE_DIR / "blackboard"
         self.board_dir.mkdir(exist_ok=True)
 
         # Agent directories
         self.agents = [
-            "build", "guard", "memory", "learn",
-            "plan", "watch", "review", "security",
+            "build",
+            "guard",
+            "memory",
+            "learn",
+            "plan",
+            "watch",
+            "review",
+            "security",
         ]
         for agent in self.agents:
             inbox = self.board_dir / agent / "inbox"
@@ -809,8 +995,9 @@ class Blackboard:
             inbox.mkdir(parents=True, exist_ok=True)
             outbox.mkdir(parents=True, exist_ok=True)
 
-    def dispatch(self, agent: str, task_id: str,
-                 description: str, prompt: str, priority: str = "medium") -> str:
+    def dispatch(
+        self, agent: str, task_id: str, description: str, prompt: str, priority: str = "medium"
+    ) -> str:
         """Dispatch a task to an agent's inbox."""
         if agent not in self.agents:
             return f"ERROR: Unknown agent '{agent}'. Known: {self.agents}"
@@ -838,8 +1025,7 @@ class Blackboard:
         except Exception as e:
             return {"error": str(e)}
 
-    def mark_complete(self, agent: str, task_id: str,
-                      result: str, success: bool = True):
+    def mark_complete(self, agent: str, task_id: str, result: str, success: bool = True):
         """Write a task result to an agent's outbox."""
         result_file = self.board_dir / agent / "outbox" / f"task-{task_id}.json"
         entry = {

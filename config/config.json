@@ -1,0 +1,9 @@
+{
+  "api": {
+    "provider": "deepseek",
+    "base_url": "https://api.deepseek.com/v1",
+    "api_key": "",
+    "model": "deepseek-v4-pro",
+    "fast_model": "deepseek-v4-flash"
+  }
+}

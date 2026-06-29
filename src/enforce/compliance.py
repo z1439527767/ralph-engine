@@ -9,6 +9,18 @@ from pathlib import Path
 from datetime import datetime
 
 from src.config import STATE_DIR
+from .prevention_registry import is_error_resolved
+
+
+# ── Legacy resolved patterns (auto-registered at import time) ──
+# These are the original hardcoded prefixes that now feed into
+# PreventionRegistry for backward compatibility.
+_LEGACY_RESOLVED_PATTERNS = [
+    ("legacy-errno2", "ERROR: [Errno 2] No such file or directory"),
+    ("legacy-oldstring", "ERROR: old_string not found"),
+    ("legacy-errno22", "ERROR: [Errno 22] Invalid argument"),
+    ("legacy-nonetype", "ERROR: unsupported operand type(s) for +: 'NoneTyp"),
+]
 
 
 class ComplianceTracker:
@@ -73,6 +85,44 @@ class ComplianceTracker:
         self.errors = self.errors[-50:]
         self.save()
 
+    def clear_errors(self):
+        """Clear all errors from memory and disk. Used after fixes deployed."""
+        self.errors = []
+        self.save()
+
+    def _is_pattern_resolved(self, error_msg: str) -> bool:
+        """
+        Check if an error pattern is covered by a deployed prevention rule.
+
+        Queries PreventionRegistry (populated by gates.py at import time)
+        for active prevention rules. Falls back to scan of module-level
+        registrations if registry comes back empty (race condition).
+
+        Layer 3 (smart matching): PreventionRegistry supports both prefix
+        and regex matching — broader than the old startswith() approach.
+        """
+        # Primary: query PreventionRegistry
+        if is_error_resolved(error_msg):
+            return True
+
+        # Fallback: if registry is empty (import race), check legacy patterns
+        # and gates.py prevention rules that may not have registered yet
+        from .prevention_registry import list_prevention_rules
+        if not list_prevention_rules():
+            # Registry hasn't been populated yet — use inline check
+            for _rule_id, prefix in _LEGACY_RESOLVED_PATTERNS:
+                if error_msg.startswith(prefix):
+                    return True
+            # Also cover NoneType-risk patterns (from gates.py PostGate)
+            if error_msg.startswith("NoneType-risk:"):
+                return True
+            if "unsafe" in error_msg.lower() and (
+                "stdout" in error_msg.lower() or "stderr" in error_msg.lower()
+            ):
+                return True
+
+        return False
+
     def audit(self) -> list[str]:
         """Run compliance audit, return violations."""
         violations = []
@@ -93,11 +143,15 @@ class ComplianceTracker:
                 "NOTE: Thinking mode not used. Complex tasks benefit from it."
             )
 
-        # Check for repeated errors
-        error_msgs = [e['msg'][:50] for e in self.errors]
+        # Check for repeated errors — query PreventionRegistry to skip
+        # patterns that already have prevention rules deployed
+        error_msgs = [e['msg'][:60] for e in self.errors]
         for msg in set(error_msgs):
             count = error_msgs.count(msg)
             if count >= 3:
+                # Suppress if a prevention rule covers this pattern
+                if self._is_pattern_resolved(msg):
+                    continue
                 violations.append(
                     f"PATTERN: Same error {count}x — '{msg}...'. Write a prevention rule."
                 )

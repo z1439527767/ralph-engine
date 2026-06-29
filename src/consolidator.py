@@ -1,7 +1,7 @@
 """
 consolidator.py — Five-layer memory consolidation engine.
 
-Inspired by Claude Code's memory architecture (L0-L4 + subconscious).
+Ralph's native five-layer memory consolidation engine.
 
 L0: 元规则  — core engine config, never compressed, always loaded
 L1: 路由索引 — keyword → memory file mapping, 7-day refresh
@@ -20,7 +20,6 @@ from src.config import STATE_DIR, PROJECT_ROOT
 
 CONSOLIDATOR_DIR = STATE_DIR / 'consolidator'
 CONSOLIDATOR_DIR.mkdir(exist_ok=True)
-
 
 class MemoryLayer:
     """One layer of the 5-layer memory system."""
@@ -80,7 +79,6 @@ class MemoryLayer:
         self.entries = list(reversed(compressed))
         self.save()
         return before - len(self.entries)
-
 
 class MemoryConsolidator:
     """
@@ -144,16 +142,6 @@ class MemoryConsolidator:
         self.layers[1].add({
             'keywords': self._extract_keywords(error_msg),
             'target': 'error_pattern',
-        })
-
-    def ingest_skill(self, skill_name: str, pattern: str, solution: str):
-        """Crystallize a skill into L3."""
-        self.layers[3].add({
-            'type': 'skill',
-            'name': skill_name,
-            'pattern': pattern[:300],
-            'solution': solution[:500],
-            'usage_count': 1,
         })
 
     # ═══ Extraction ═══
@@ -335,17 +323,51 @@ class MemoryConsolidator:
         }
 
     def generate_context(self) -> str:
-        """Generate context for system prompt injection."""
+        """Generate context for system prompt injection. Reads L2+L3+L4."""
         parts = []
 
         # L0: Always loaded (via config.py, not here)
 
-        # L3: Top skills
+        # L2: Recent error patterns with fixes — inject as known-gotchas
+        error_entries = [e for e in self.layers[2].entries
+                         if e.get('type') == 'error_pattern']
+        if error_entries:
+            # Deduplicate by error message prefix
+            seen_errors = set()
+            unique_errors = []
+            for e in reversed(error_entries):  # newest first
+                err_key = e.get('error', '')[:60]
+                if err_key not in seen_errors:
+                    seen_errors.add(err_key)
+                    unique_errors.append(e)
+            if unique_errors:
+                parts.append('## Memory: Known Error Patterns (L2)')
+                for e in unique_errors[-8:]:  # last 8 unique errors
+                    err = e.get('error', '')[:100]
+                    fix = e.get('fix', '')[:100]
+                    cat = e.get('category', 'other')
+                    if fix:
+                        parts.append(f"- [{cat}] {err} → FIX: {fix}")
+                    else:
+                        parts.append(f"- [{cat}] {err}")
+
+        # L3: Crystallized skills (permanent)
         if self.layers[3].entries:
             skills = [e for e in self.layers[3].entries if e.get('type') == 'skill']
             if skills:
                 parts.append('## Memory: Crystallized Skills (L3)')
                 for s in skills[-5:]:
-                    parts.append(f"- {s['name']}: {s['solution'][:100]}")
+                    parts.append(f"- {s['name']}: {s.get('solution', '')[:100]}")
 
-        return '\n'.join(parts)
+        # L4: Recent session summaries
+        sessions = [e for e in self.layers[4].entries
+                    if e.get('type') == 'session']
+        if sessions:
+            parts.append('## Memory: Recent Sessions (L4)')
+            for s in sessions[-3:]:
+                outcome = s.get('outcome', '')[:80]
+                goal = s.get('goal', '')[:80]
+                errors = s.get('errors', 0)
+                parts.append(f"- Outcome: {outcome} | Errors: {errors} | Goal: {goal}")
+
+        return '\n'.join(parts) if parts else ''

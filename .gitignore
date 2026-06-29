@@ -1,5 +1,5 @@
-# Ralph Engine runtime state
-.ralph/
+# Ralph Engine user runtime state (~/.ralph/) — not tracked (per-user)
+# Project config (config/) — tracked (no secrets, template only)
 
 # Python
 __pycache__/

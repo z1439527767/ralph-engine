@@ -18,7 +18,6 @@ from src.config import STATE_DIR, PROJECT_ROOT
 HEARTBEAT_DIR = STATE_DIR / 'heartbeat'
 HEARTBEAT_DIR.mkdir(exist_ok=True)
 
-
 # ═══════════════════════════════════════════════════════════════════
 # Health Monitor
 # ═══════════════════════════════════════════════════════════════════
@@ -72,15 +71,16 @@ class HealthMonitor:
         for fp in src_dir.glob('**/*.py'):
             try:
                 r = subprocess.run(
+
                     ['python', '-m', 'py_compile', str(fp)],
-                    capture_output=True, text=True, timeout=10
+                    capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=10
                 )
                 if r.returncode != 0:
                     errors.append({
                         'type': 'syntax_error',
                         'severity': 'P0',
                         'file': str(fp),
-                        'detail': r.stderr[:200]
+                        'detail': (r.stderr or "")[:200]
                     })
             except Exception:
                 pass
@@ -150,14 +150,15 @@ class HealthMonitor:
 
         errors = []
         cutoff = datetime.now() - timedelta(hours=24)
-        for line in open(error_file):
-            try:
-                e = json.loads(line)
-                ts = datetime.fromisoformat(e.get('ts', '2000-01-01T00:00:00'))
-                if ts > cutoff:
-                    errors.append(e)
-            except Exception:
-                pass
+        with open(error_file, encoding='utf-8') as fh:
+            for line in fh:
+                try:
+                    e = json.loads(line)
+                    ts = datetime.fromisoformat(e.get('ts', '2000-01-01T00:00:00'))
+                    if ts > cutoff:
+                        errors.append(e)
+                except Exception:
+                    pass
 
         findings = []
         error_msgs = [e.get('error', '')[:80] for e in errors]
@@ -216,17 +217,17 @@ class HealthMonitor:
             return 'No health checks run yet.'
 
         findings = []
-        for line in open(self.checks_file):
-            try:
-                findings.append(json.loads(line))
-            except Exception:
-                pass
+        with open(self.checks_file, encoding='utf-8') as fh:
+            for line in fh:
+                try:
+                    findings.append(json.loads(line))
+                except Exception:
+                    pass
 
         last = findings[-1] if findings else {}
         return (f"Last check: {last.get('ts', 'never')}\n"
                 f"Findings: P0={last.get('p0',0)} P1={last.get('p1',0)} "
                 f"P2={last.get('p2',0)} P3={last.get('p3',0)}")
-
 
 # ═══════════════════════════════════════════════════════════════════
 # Idle Explorer
@@ -408,7 +409,6 @@ class IdleExplorer:
         with open(self.explore_log, 'a', encoding='utf-8') as f:
             f.write(entry + '\n')
 
-
 # ═══════════════════════════════════════════════════════════════════
 # Dream Engine — Mental simulation during idle
 # ═══════════════════════════════════════════════════════════════════
@@ -417,7 +417,7 @@ class DreamEngine:
     """
     Virtual scenario simulation during idle time (梦境心理演练).
 
-    From Claude Code's brain-dreams rule:
+    Ralph's dream system:
     - Simulate past error scenarios with solutions
     - Rehearse common coding patterns
     - Generate hypothetical edge cases and solutions
@@ -469,7 +469,6 @@ class DreamEngine:
         })
         with open(self.dream_log, 'a', encoding='utf-8') as f:
             f.write(entry + '\n')
-
 
 # ═══════════════════════════════════════════════════════════════════
 # Heartbeat Scheduler
@@ -552,7 +551,7 @@ class HeartbeatScheduler:
 
     def summary(self) -> str:
         """Human-readable heartbeat summary."""
-        parts = [f"💓 Heartbeat #{self.heartbeat_count}"]
+        parts = [f"[heartbeat] Heartbeat #{self.heartbeat_count}"]
         if self.last_heartbeat:
             parts.append(f"   Last: {self.last_heartbeat.strftime('%H:%M:%S')}")
         parts.append(f"   {self.health.summary.split(chr(10))[0]}")

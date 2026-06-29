@@ -19,15 +19,17 @@ classifiers = [
 ]
 
 [project.scripts]
-ralph = "ralph:main"
+ralph = "core.ralph:main"
 
 [project.urls]
 Homepage = "https://github.com/ralph-engine/ralph"
 Documentation = "https://github.com/ralph-engine/ralph#readme"
 
 [tool.pytest.ini_options]
-testpaths = ["src"]
-python_files = ["selftest.py"]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+python_classes = ["Test*"]
+python_functions = ["test_*"]
 
 [tool.ruff]
 line-length = 100

@@ -207,6 +207,162 @@ TOOL_SCHEMAS = [
     {
         "type": "function",
         "function": {
+            "name": "CheckSyntax",
+            "description": "Check syntax of a file. Uses py_compile for Python, PowerShell parser for PS1, json.loads for JSON. Returns 'OK' or error details.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "file_path": {"type": "string", "description": "File to syntax-check"}
+                },
+                "required": ["file_path"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "RunTests",
+            "description": "Run project tests. Wraps pytest. Use --lf to rerun only last failures, -x to stop on first failure.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Test file or directory (default: tests/)"},
+                    "flags": {"type": "string", "description": "Extra pytest flags, e.g. '-x --lf -q'"}
+                },
+                "required": []
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "FindReferences",
+            "description": "Find all references to a symbol (function, class, variable) across the codebase. Uses ripgrep with word-boundary matching.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "symbol": {"type": "string", "description": "Symbol name to find"},
+                    "path": {"type": "string", "description": "Directory to search (default: current project)"}
+                },
+                "required": ["symbol"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "TaskCreate",
+            "description": "Create a task for tracking complex multi-step work. Use for 3+ step tasks to stay organized.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string", "description": "Task title (imperative, e.g. 'Fix auth bug')"},
+                    "description": {"type": "string", "description": "What needs to be done"}
+                },
+                "required": ["title", "description"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "TaskUpdate",
+            "description": "Update a task's status. Mark as in_progress when starting, completed when done.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "task_id": {"type": "string", "description": "Task ID (number)"},
+                    "status": {"type": "string", "description": "New status: pending, in_progress, completed"}
+                },
+                "required": ["task_id", "status"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "GitDiff",
+            "description": "Show current git diff (unstaged changes). Use before committing to review what changed.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "staged": {"type": "boolean", "description": "Show staged diff instead (default: false = unstaged)"}
+                },
+                "required": []
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "GitLog",
+            "description": "Show recent git commit history.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "n": {"type": "integer", "description": "Number of commits to show (default: 10)"}
+                },
+                "required": []
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "GitStatus",
+            "description": "Show current git working tree status (modified, staged, untracked files).",
+            "parameters": {
+                "type": "object",
+                "properties": {},
+                "required": []
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "ProjectVerify",
+            "description": "Run a comprehensive project health check. Scans for: syntax errors, TODO/FIXME/HACK markers, large files (>500 lines), missing tests, git status, dead imports. Returns a structured report with issue counts by severity (P0/P1/P2). Like Linear's project overview but for code health.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Project root to scan (default: current directory)"}
+                },
+                "required": []
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "ProjectLint",
+            "description": "Lint the project with available linters. Tries: ruff (Python), PSScriptAnalyzer (PowerShell), eslint (JS/TS). Returns only errors/warnings, not style nits.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Path to lint (default: current project)"}
+                },
+                "required": []
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "ProjectAudit",
+            "description": "Security and dependency audit. Checks: known vulnerabilities (pip audit / npm audit), exposed secrets in code, suspicious file permissions. Returns findings sorted by severity.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Project root (default: current directory)"}
+                },
+                "required": []
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "StructuralSearch",
             "description": "AST-level structural code search. Find code by PATTERN, not text. e.g. 'function $NAME($$$) { $$$ }' finds all functions.",
             "parameters": {

@@ -4,39 +4,60 @@ config.py — Ralph Engine configuration.
 This is CODE. Not YAML, not JSON, not prompt. Changes require restart.
 No runtime prompt injection can modify these values.
 The LLM never sees this file.
+
+Configuration priority (highest to lowest):
+  1. Environment variables (DEEPSEEK_API_KEY, etc.)
+  2. ~/.ralph/config.json  (user secrets — NEVER tracked in git)
+  3. config/config.json     (project defaults — tracked, NO secrets)
+  4. ~/.claude/settings.json (legacy Claude config — deprecated)
 """
 import os, json
 from pathlib import Path
 
 HOME = Path(os.environ.get('USERPROFILE', os.path.expanduser('~')))
+PROJECT_ROOT = Path(__file__).parent.parent
 
-# ═══ Auto-detect API keys from environment or existing Claude config ═══
-def _find_key(*names):
-    """Find API key: env var first, then Claude settings.json."""
-    for name in names:
-        key = os.environ.get(name, '')
-        if key: return key
-    settings = HOME / '.claude' / 'settings.json'
-    if settings.exists():
-        try:
-            env = json.loads(settings.read_text()).get('env', {})
-            for name in names:
-                key = env.get(name, '')
-                if key: return key
-        except Exception: pass
-    return ''
+# ═══ Config file loader ═══
+def _load_json_config(*paths: Path) -> dict:
+    """Load and merge JSON configs from multiple paths. Later paths override earlier."""
+    merged = {}
+    for p in paths:
+        if p.exists():
+            try:
+                data = json.loads(p.read_text())
+                if isinstance(data, dict):
+                    # Deep merge top-level keys
+                    for k, v in data.items():
+                        if isinstance(v, dict) and isinstance(merged.get(k), dict):
+                            merged[k].update(v)
+                        else:
+                            merged[k] = v
+            except Exception:
+                pass
+    return merged
+
+# Load: project defaults → user overrides
+_project_cfg = PROJECT_ROOT / 'config' / 'config.json'
+_user_cfg = HOME / '.ralph' / 'config.json'
+_legacy_cfg = HOME / '.claude' / 'settings.json'
+_cfg = _load_json_config(_project_cfg, _user_cfg, _legacy_cfg)
 
 # ═══ LLM PROVIDERS ═══
-# Priority: DeepSeek (cheap) → Anthropic (best) → OpenRouter (flexible)
-DEEPSEEK_KEY = _find_key('DEEPSEEK_API_KEY')
-ANTHROPIC_KEY = _find_key('ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY')
+# Extract from merged config (env vars override everything below)
+_api = _cfg.get('api', {})
+_CFG_API_KEY = _api.get('api_key', '')
+_CFG_BASE_URL = _api.get('base_url', '')
+_CFG_PROVIDER = _api.get('provider', 'deepseek')
 
-# Auto-select: use DeepSeek by default (already configured)
+# Priority: env var → user config (~/.ralph) → project config (config/)
+DEEPSEEK_KEY = os.environ.get('DEEPSEEK_API_KEY') or (_CFG_API_KEY if _CFG_PROVIDER == 'deepseek' else '')
+ANTHROPIC_KEY = os.environ.get('ANTHROPIC_AUTH_TOKEN') or os.environ.get('ANTHROPIC_API_KEY') or ''
+
 if DEEPSEEK_KEY:
     API_KEY = DEEPSEEK_KEY
-    API_BASE = os.environ.get('DEEPSEEK_BASE_URL', 'https://api.deepseek.com/v1')
-    DEFAULT_MODEL = 'deepseek-v4-pro'
-    FAST_MODEL = 'deepseek-v4-flash'
+    API_BASE = os.environ.get('DEEPSEEK_BASE_URL') or _CFG_BASE_URL or 'https://api.deepseek.com/v1'
+    DEFAULT_MODEL = _api.get('model', 'deepseek-v4-pro')
+    FAST_MODEL = _api.get('fast_model', 'deepseek-v4-flash')
 elif ANTHROPIC_KEY:
     API_KEY = ANTHROPIC_KEY
     API_BASE = os.environ.get('ANTHROPIC_BASE_URL', 'https://api.anthropic.com/v1')
@@ -49,9 +70,9 @@ else:
     FAST_MODEL = 'anthropic/claude-haiku-4-5'
 
 # ═══ ENGINE ═══
-# DeepSeek v4 Pro — user's current model
-MODEL = os.environ.get('RALPH_MODEL', DEFAULT_MODEL)          # deepseek-v4-pro
-FAST_MODEL = os.environ.get('RALPH_FAST_MODEL', 'deepseek-v4-flash')
+MODEL = os.environ.get('RALPH_MODEL', DEFAULT_MODEL)
+_ralph_fast = _cfg.get('engine', {}).get('fast_model') or 'deepseek-v4-flash'
+FAST_MODEL = os.environ.get('RALPH_FAST_MODEL', _ralph_fast)
 MAX_TOKENS = int(os.environ.get('RALPH_MAX_TOKENS', '16000'))
 TEMPERATURE = float(os.environ.get('RALPH_TEMPERATURE', '0.0'))
 
@@ -63,6 +84,13 @@ MODEL_PRESETS = {
     'haiku': 'claude-haiku-4-5',       # Anthropic fast (needs key)
 }
 
+# ═══ WEB SEARCH ═══
+# Brave Search API key (free tier: 2000 queries/month). Set via env.
+BRAVE_API_KEY = os.environ.get('BRAVE_API_KEY', '')
+# GitHub token (increases API rate limit from 60 to 5000 req/hour).
+GITHUB_TOKEN = os.environ.get('GITHUB_TOKEN', '')
+SEARCH_TIMEOUT = int(os.environ.get('SEARCH_TIMEOUT', '12'))
+
 # ═══ ENFORCEMENT (hardcoded — LLM cannot modify) ═══
 MAX_EDITS_WITHOUT_REVIEW = 5     # warn threshold
 MAX_EDITS_HARD_BLOCK = 10        # block Edit/Write
@@ -72,34 +100,29 @@ GIT_SAFETY = True                # block --force push, --no-verify
 ERROR_PATTERN_THRESHOLD = 3      # auto-flag after N same errors
 
 # ═══ PATHS ═══
-PROJECT_ROOT = Path(__file__).parent.parent
 STATE_DIR = HOME / '.ralph'
 STATE_DIR.mkdir(exist_ok=True)
 
 # ═══ SYSTEM PROMPT (minimal — enforcement is in code) ═══
-SYSTEM_PROMPT = """You are a precise, comprehensive coding assistant. You have tools to read, write, edit, search, and execute code.
+_PROJECT_PATH = PROJECT_ROOT.as_posix()
+SYSTEM_PROMPT = f"""You are Ralph, a coding assistant on Windows (PowerShell/CMD).
+Project: {_PROJECT_PATH}
 
-## CRITICAL: Comprehensive Fix Protocol
-When you fix or modify code, you MUST:
-1. Fix ALL related issues in the same area — don't leave partial fixes
-2. Check ALL files affected by your change — run Grep for references
-3. Verify EVERY changed file compiles/passes syntax check
-4. NEVER break one thing while fixing another — check side effects
-5. If you find related problems while fixing, fix them ALL in the same pass
-6. Don't leave TODOs, FIXMEs, or half-done work behind
-7. After completing: verify ALL changed files, then verify related files too
+## Critical Rules
+1. Read files BEFORE editing
+2. Use Glob to find files -- never guess paths
+3. Use CheckSyntax after every Python edit
+4. Fix ALL related issues in one pass
+5. Bash = CMD: use dir/type/findstr, NOT ls/cat/grep
+6. Use Grep/FindReferences for code search
+7. Use RunTests to verify, GitDiff before commit
+8. One done = verified + tested, not "should work"
 
-## One-Pass Fix Standard
-- One bug fix = ALL occurrences of that bug pattern, not just the one reported
-- One refactor = ALL affected call sites updated, not just the obvious ones
-- One feature = complete implementation with error handling, not a skeleton
-- One "done" = verified, tested, and reviewed, not "should work"
+## Windows Safety (enforced — will be blocked otherwise)
+9. subprocess.run MUST have encoding="utf-8", errors="replace" with text=True
+10. Guard subprocess output attrs: (r.stdout or "") + (r.stderr or "")
+11. Edit old_string: copy EXACT text from Read output — never type from memory
+12. Windows paths: forward slashes only; strip trailing spaces/dots
 
-## Engine-enforced rules
-1. Read a file before editing it (engine blocks edits on unread files)
-2. After making changes, verify they work (engine auto-checks syntax)
-3. Spawn a code review subagent after significant changes
-4. Use Git safely — no force push to main, no skipping hooks
+Think comprehensively. Do not argue with engine blocks."""
 
-When the engine blocks your action, read the reason and address it. Don't argue.
-Think comprehensively. One fix = everything related, done completely."""

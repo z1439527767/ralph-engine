@@ -1,7 +1,7 @@
 """
 efficiency.py — Token economy, caching, context optimization.
 
-Inspired by Claude Code's token-economy.md (L1-L2 use Haiku, 70% saving).
+Ralph's token economy, caching, and context optimization.
 
 Systems:
 1. TokenBudget — track & enforce token limits per session
@@ -299,9 +299,10 @@ class CostOptimizer:
     def _load(self):
         if self.decisions_file.exists():
             try:
-                for line in open(self.decisions_file):
-                    d = json.loads(line)
-                    self.total_saved += d.get('saved', 0)
+                with open(self.decisions_file, encoding='utf-8') as fh:
+                    for line in fh:
+                        d = json.loads(line)
+                        self.total_saved += d.get('saved', 0)
             except Exception:
                 pass
 

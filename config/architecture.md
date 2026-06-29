@@ -81,47 +81,91 @@
 ## Module Dependency Graph
 
 ```
-ralph.py
+core/ralph.py (entry point)
   └── src/core.py (central hub)
-        ├── src/config.py (pure config, no deps)
-        ├── src/lang.py (pure function, no deps)
-        ├── src/brain.py (depends on config)
-        ├── src/evolve.py (depends on config)
-        │     ├── SelfHealer
-        │     ├── SelfModify
-        │     ├── SkillCrystallizer
-        │     ├── SelfEvolution
-        │     └── ModelRouter
-        ├── src/heartbeat.py (depends on config)
-        │     ├── HealthMonitor
-        │     ├── IdleExplorer
-        │     ├── DreamEngine
-        │     └── HeartbeatScheduler
-        ├── src/knowledge.py (depends on config)
-        │     └── KnowledgeGraph
-        ├── src/selftest.py (depends on config, core)
-        │     ├── SmokeTests
-        │     ├── IntegrityTests
-        │     └── RegressionTests
-        ├── src/matrix.py (depends on config)
-        ├── src/rules.py (pure, no deps)
-        ├── src/diagnose.py (depends on config)
-        ├── src/plan.py (depends on config)
-        ├── src/diverge.py (depends on config)
-        ├── src/audit.py (depends on config)
-        ├── src/memory.py (depends on config)
-        ├── src/compact.py (depends on config)
-        ├── src/cost.py (depends on config)
-        ├── src/workspace.py (no internal deps)
-        ├── src/enforce/
-        │     ├── gates.py (depends on compliance)
-        │     ├── verify.py (pure function, no deps)
-        │     └── compliance.py (depends on config)
-        └── src/tools/
-              ├── registry.py (pure schemas)
-              ├── web.py (pure functions, stdlib)
-              ├── parallel.py (depends on config)
-              └── diffview.py (pure functions, stdlib)
+        │
+        ├── Foundation (no internal deps)
+        │     ├── src/config.py (pure config)
+        │     ├── src/lang.py (pure function)
+        │     ├── src/rules.py (pure constraints)
+        │     └── src/cost.py (depends on config)
+        │
+        ├── Intelligence Layer
+        │     ├── src/brain.py (depends on config)
+        │     ├── src/evolve.py (depends on config)
+        │     │     ├── SelfHealer, SelfModify
+        │     │     ├── SkillCrystallizer, SelfEvolution
+        │     │     └── ModelRouter
+        │     ├── src/matrix.py (14 specialists)
+        │     ├── src/think.py (reasoning engine)
+        │     ├── src/storm.py (grounding engine)
+        │     └── src/autonomy.py (self-governance)
+        │
+        ├── Knowledge Layer
+        │     ├── src/knowledge.py → KnowledgeGraph
+        │     ├── src/codegraph.py (code knowledge graph)
+        │     ├── src/semantic_index.py (semantic search)
+        │     ├── src/memory.py (project memory)
+        │     └── src/introspect.py (runtime introspection)
+        │
+        ├── Evolution Layer
+        │     ├── src/evolution_loop.py (evolution cycle)
+        │     ├── src/refactor.py (auto-refactoring)
+        │     ├── src/consolidator.py (pattern consolidation)
+        │     ├── src/adversarial_evolve.py (adversarial challenges)
+        │     ├── src/competitive_evolution.py (competitive pressure)
+        │     ├── src/black_hole.py (pattern learning from blocks)
+        │     ├── src/selfheal.py (self-healing repairs)
+        │     └── src/correction.py (error correction)
+        │
+        ├── Operation Layer
+        │     ├── src/heartbeat.py (autonomous health)
+        │     │     ├── HealthMonitor, IdleExplorer
+        │     │     └── HeartbeatScheduler
+        │     ├── src/friction.py (friction analysis)
+        │     ├── src/efficiency.py (token/cache/compaction)
+        │     ├── src/audit.py (audit logging)
+        │     ├── src/brain_pipeline.py (pipeline orchestration)
+        │     └── src/goal_engine.py (goal tracking)
+        │
+        ├── Context Layer
+        │     ├── src/context_preserver.py (context fingerprints)
+        │     ├── src/hooks.py (lifecycle hooks)
+        │     ├── src/progress_tracker.py (progress tracking)
+        │     ├── src/decision_archive.py (decision history)
+        │     ├── src/design_intent.py (design intent tracking)
+        │     └── src/exploration_memory.py (exploration log)
+        │
+        ├── Analysis Layer
+        │     ├── src/selftest.py (smoke/integrity/regression)
+        │     ├── src/kg_alert.py (knowledge graph alerts)
+        │     ├── src/gap_analyzer.py (gap detection)
+        │     ├── src/coverage_map.py (code coverage)
+        │     ├── src/meta_inspect.py (meta-inspection)
+        │     ├── src/motivation.py (motivation scoring)
+        │     ├── src/pattern_distiller.py (pattern extraction)
+        │     └── src/heal_validator.py (heal validation)
+        │
+        ├── Storage Layer
+        │     └── src/db.py (database abstraction)
+        │
+        ├── Enforcement Layer
+        │     └── src/enforce/
+        │           ├── gates.py (pre/post execution gates)
+        │           ├── verify.py (syntax/reference verification)
+        │           ├── compliance.py (persistent compliance state)
+        │           ├── conventions.py (10-rule convention checker)
+        │           ├── prevention_registry.py (error pattern registry)
+        │           ├── scorer.py (risk scoring 0.0-1.0)
+        │           └── consequence.py (block consequence log)
+        │
+        └── Tools Layer
+              └── src/tools/
+                    ├── registry.py (14 tool schemas)
+                    ├── web.py (WebSearch + WebFetch)
+                    ├── parallel.py (MultiRead + FileIndex)
+                    ├── exec.py (safe code execution)
+                    └── git.py (git operations)
 ```
 
 ## Data Flow

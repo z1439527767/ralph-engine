@@ -93,7 +93,7 @@ Ralph has no pre-mortem analysis.
 
 #### 8. Five-Layer Memory Architecture
 ```
-L0: 元规则  (CLAUDE.md + settings.json) — permanent, never compressed
+L0: 元规则  (RALPH.md + settings.json) — permanent, never compressed
 L1: 路由索引 (keyword → memory file) — 7 day refresh
 L2: 全局事实 (knowledge graph) — 30 days
 L3: 任务技能 (skills/ + scripts/) — permanent accumulation

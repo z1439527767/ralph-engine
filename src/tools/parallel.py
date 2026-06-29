@@ -52,7 +52,7 @@ def batch_grep(pattern: str, file_paths: list[str],
         cmd = ['rg', '--no-heading', '-n', pattern, root_dir]
 
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        r = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=30)
         return r.stdout[:12000] if r.stdout else "No matches"
     except Exception as e:
         return f"ERROR: {e}"

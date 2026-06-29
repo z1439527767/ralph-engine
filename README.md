@@ -22,7 +22,7 @@ The LLM never sees the gates, the verifier, or the compliance tracker. It cannot
 
 ```bash
 pip install -r requirements.txt
-python ralph.py
+python core/ralph.py
 ```
 
 Double-click `launch.bat` on Windows.
@@ -133,15 +133,17 @@ Architect, Searcher, Implementer, Reviewer, Tester, Optimizer, Security Auditor,
 ## Project Structure
 
 ```
-ralph.py              # Entry point
+core/ralph.py         # Entry point
 scripts/
 ├── launch.bat        # Windows double-click launcher
 └── launch.ps1        # PowerShell launcher
-docs/
-├── CLAUDE.md         # AI guidance for this project
-├── CONVENTIONS.md    # Coding standards
-├── architecture.md   # Architecture deep-dive
-└── api.md            # Full API reference
+config/
+├── RALPH.md              # AI identity & guidance for this project
+├── config.json           # Engine configuration
+├── compliance.json       # Compliance state
+├── evolution-history.md  # Evolution gap analysis
+├── architecture.md       # Architecture deep-dive
+└── api.md                # Full API reference
 tests/
 ├── conftest.py       # Pytest fixtures
 ├── test_smoke.py     # 7 fast smoke tests
@@ -156,22 +158,25 @@ src/
 ├── selftest.py       # Testing framework
 ├── matrix.py         # 14-specialist matrix engine
 ├── rules.py          # 28 deterministic constraints
-├── diagnose.py       # Intent detection + code smell scanner
-├── plan.py           # Task planning + decomposition
-├── diverge.py        # Divergent exploration
 ├── audit.py          # Full audit logging
 ├── memory.py         # Project memory
-├── compact.py        # Context compaction
+├── friction.py       # Friction analysis + mitigation
+├── autonomy.py       # Autonomous decision engine
+├── storm.py          # Storm grounding engine
+├── codegraph.py      # Code knowledge graph
 ├── lang.py           # Language detection
 ├── cost.py           # Cost tracking
-├── workspace.py      # Workspace awareness
+├── efficiency.py     # Token/cache/compaction
 ├── enforce/
-│   ├── gates.py      # Pre/Post execution gates
-│   ├── verify.py     # Auto-verify after writes
-│   └── compliance.py # Persistent compliance state
+│   ├── gates.py              # Pre/Post execution gates
+│   ├── verify.py             # Auto-verify after writes
+│   ├── compliance.py         # Persistent compliance state
+│   ├── conventions.py        # 10-rule convention checker
+│   └── prevention_registry.py # Recurring error pattern registry
 └── tools/
     ├── registry.py   # Tool schemas (14 tools)
     ├── web.py        # Web search + fetch
     ├── parallel.py   # Parallel operations + file index
-    └── diffview.py   # Git diff viewer
+    ├── exec.py       # Safe code execution
+    └── git.py        # Git operations
 ```

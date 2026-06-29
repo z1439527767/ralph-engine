@@ -38,7 +38,8 @@ class CostTracker:
                 self.tokens_in = d.get('tokens_in', 0)
                 self.tokens_out = d.get('tokens_out', 0)
                 self.total_cost = d.get('total_cost', 0.0)
-            except: pass
+            except (json.JSONDecodeError, OSError):
+                pass
 
     def save(self):
         COST_FILE.parent.mkdir(parents=True, exist_ok=True)
