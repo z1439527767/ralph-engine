@@ -506,7 +506,7 @@ class AlertManager:
     def _load(self):
         if self._alert_file.exists():
             try:
-                raw = json.loads(self._alert_file.read_text())
+                raw = json.loads(safe_read_text(self._alert_file))
                 for aid, adata in raw.get("alerts", {}).items():
                     spike_data = adata.get("spike", {})
                     spike = SpikeSignal(**spike_data)

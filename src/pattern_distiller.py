@@ -31,7 +31,7 @@ class PatternDistiller:
         f = DISTILL_DIR / "prevention_rules.json"
         if f.exists():
             try:
-                self.rules = json.loads(f.read_text())
+                self.rules = json.loads(safe_read_text(f))
             except Exception:
                 pass
 

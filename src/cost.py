@@ -34,7 +34,7 @@ class CostTracker:
     def _load(self):
         if COST_FILE.exists():
             try:
-                d = json.loads(COST_FILE.read_text())
+                d = json.loads(safe_read_text(COST_FILE))
                 self.tokens_in = d.get('tokens_in', 0)
                 self.tokens_out = d.get('tokens_out', 0)
                 self.total_cost = d.get('total_cost', 0.0)

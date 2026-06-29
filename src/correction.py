@@ -108,7 +108,7 @@ class CorrectionLearner:
     def _load(self):
         if self.corrections_file.exists():
             try:
-                self.corrections = json.loads(self.corrections_file.read_text())
+                self.corrections = json.loads(safe_read_text(self.corrections_file))
             except Exception:
                 self.corrections = []
 

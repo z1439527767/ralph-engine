@@ -16,6 +16,7 @@ from pathlib import Path
 
 # ── NoneType concat prevention (shared with enforce/gates.py) ──
 from src.enforce.gates import _check_none_concat_content
+from src.config import safe_read_text
 
 EXEC_TIMEOUT = 60  # max seconds for snippet execution
 PYTEST_TIMEOUT = 120  # max seconds for test suites
@@ -310,7 +311,9 @@ def check_syntax(filepath: str) -> str:
     Returns 'OK' or error message."""
     errors = []
     try:
-        code = Path(filepath).read_text(encoding="utf-8")
+        code = safe_read_text(filepath)
+        if code is None:
+            return f"ERROR: Cannot read '{filepath}' (OneDrive placeholder or missing)"
         compile(code, filepath, "exec")
     except SyntaxError as e:
         errors.append("SyntaxError: line " + str(e.lineno) + ": " + str(e.msg))
@@ -363,7 +366,7 @@ def check_project_syntax(root_dir: str = None) -> str:
 
     for fp in py_files:
         try:
-            code = fp.read_text(encoding="utf-8")
+            code = safe_read_text(str(fp))
             compile(code, str(fp), "exec")
         except SyntaxError as e:
             errors.append(str(fp) + ": line " + str(e.lineno) + " - " + str(e.msg))

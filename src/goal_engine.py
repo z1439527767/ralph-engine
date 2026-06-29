@@ -46,7 +46,7 @@ class GoalEngine:
         f = GOAL_DIR / "history.json"
         if f.exists():
             try:
-                self.history = json.loads(f.read_text())[-50:]
+                self.history = json.loads(safe_read_text(f))[-50:]
             except Exception:
                 pass
 

@@ -234,7 +234,7 @@ class CompetitionEngine:
     def _load(self):
         if self._state_file.exists():
             try:
-                d = json.loads(self._state_file.read_text())
+                d = json.loads(safe_read_text(self._state_file))
                 for pop_id, pdata in d.get("populations", {}).items():
                     if pop_id in self._populations:
                         pop = self._populations[pop_id]

@@ -76,7 +76,7 @@ class SymbolIndex:
     def _parse_file(self, fp: Path):
         """Parse a Python file for symbols."""
         try:
-            content = fp.read_text(encoding='utf-8')
+            content = safe_read_text(fp)
             lines = content.split('\n')
         except Exception:
             return
@@ -128,7 +128,7 @@ class SymbolIndex:
     def _parse_ps1(self, fp: Path):
         """Parse a PowerShell file for function definitions."""
         try:
-            content = fp.read_text(encoding='utf-8')
+            content = safe_read_text(fp)
             lines = content.split('\n')
         except Exception:
             return
@@ -154,7 +154,7 @@ class SymbolIndex:
                 if '__pycache__' in str(fp):
                     continue
                 try:
-                    content = fp.read_text(encoding='utf-8')
+                    content = safe_read_text(fp)
                     if sym_name in content:
                         rel = str(fp.relative_to(self.root)) if self.root in fp.parents else str(fp)
                         ref_files.add(rel)
@@ -185,7 +185,7 @@ class SymbolIndex:
         if not self.index_file.exists():
             return False
         try:
-            data = json.loads(self.index_file.read_text())
+            data = json.loads(safe_read_text(self.index_file))
             self._built = datetime.fromisoformat(data.get('built', '2000-01-01T00:00:00'))
             # Reconstruct symbols
             self.symbols.clear()
@@ -198,7 +198,7 @@ class SymbolIndex:
                     self.by_file[s['filepath']].append(sym)
             # Load cross refs
             if self.refs_file.exists():
-                refs_data = json.loads(self.refs_file.read_text())
+                refs_data = json.loads(safe_read_text(self.refs_file))
                 self.cross_refs = {k: set(v) for k, v in refs_data.get('cross_refs', {}).items()}
             return True
         except Exception:
@@ -263,7 +263,7 @@ class SymbolIndex:
             old_index_file = str(backups[1])
 
         try:
-            old_data = json.loads(Path(old_index_file).read_text())
+            old_data = json.loads(safe_read_text(old_index_file))
         except Exception:
             return {'status': 'failed to load old index'}
 

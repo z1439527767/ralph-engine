@@ -13,7 +13,7 @@ import json
 from pathlib import Path
 from datetime import datetime, timedelta
 from collections import Counter, defaultdict
-from src.config import STATE_DIR
+from src.config import safe_read_text, STATE_DIR
 
 INTROSPECT_DIR = STATE_DIR / 'introspect'
 INTROSPECT_DIR.mkdir(exist_ok=True)
@@ -48,7 +48,10 @@ class Introspector:
     def _load(self):
         if self._insight_file().exists():
             try:
-                self.insights = json.loads(self._insight_file().read_text())
+                content = safe_read_text(str(self._insight_file()))
+                if content is None:
+                    return
+                self.insights = json.loads(content)
             except Exception:
                 pass
 

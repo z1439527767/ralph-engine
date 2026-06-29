@@ -15,7 +15,7 @@ from src.config import STATE_DIR
 def read_file_safe(filepath: str, max_lines: int = 100) -> str:
     """Read a file safely, returning key lines only."""
     try:
-        content = Path(filepath).read_text(encoding='utf-8')
+        content = safe_read_text(filepath)
         lines = content.split('\n')[:max_lines]
         return '\n'.join(lines)
     except Exception as e:
@@ -114,7 +114,7 @@ class FileIndex:
         if not self.index_file.exists():
             return False
         try:
-            data = json.loads(self.index_file.read_text())
+            data = json.loads(safe_read_text(self.index_file))
             self.files = data.get('files', {})
             return True
         except Exception:

@@ -45,7 +45,7 @@ class ProjectMemory:
                      'projects_seen': []}
         if f.exists():
             try:
-                self.data = json.loads(f.read_text())
+                self.data = json.loads(safe_read_text(f))
             except Exception:
                 pass
         # Track this project
@@ -68,7 +68,7 @@ class ProjectMemory:
                            ('config/RALPH.md', self.cwd / 'config' / 'RALPH.md')]:
             if path.exists():
                 try:
-                    text = path.read_text(encoding='utf-8')
+                    text = safe_read_text(path)
                     parts.append(f"## Project {name}\n{text}")
                 except Exception:
                     pass
@@ -157,7 +157,7 @@ class CrossProjectMemory:
     def _load_index(self):
         if self.index_file.exists():
             try:
-                self.index = json.loads(self.index_file.read_text())
+                self.index = json.loads(safe_read_text(self.index_file))
             except Exception:
                 self.index = {'project_names': {}, 'convention_frequency': {},
                               'pattern_transfers': []}

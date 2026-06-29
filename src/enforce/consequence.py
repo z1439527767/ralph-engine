@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 from datetime import datetime, timedelta
 from collections import Counter
-from src.config import STATE_DIR
+from src.config import safe_read_text, STATE_DIR
 
 _CONS_DIR = STATE_DIR / "enforce_consequences"
 _CONS_DIR.mkdir(parents=True, exist_ok=True)
@@ -51,7 +51,10 @@ def report(hours: float = 24.0) -> str:
     cutoff = datetime.now() - timedelta(hours=hours)
     entries = []
     try:
-        for line in _LOG.read_text(encoding="utf-8").splitlines():
+        content = safe_read_text(str(_LOG))
+        if content is None:
+            return "Error reading consequence log."
+        for line in content.splitlines():
             if line.strip():
                 e = json.loads(line)
                 if datetime.fromisoformat(e["ts"]) > cutoff:
@@ -96,7 +99,10 @@ def summary_tag():
     cutoff = datetime.now() - timedelta(hours=4)
     recent = []
     try:
-        for line in _LOG.read_text(encoding="utf-8").splitlines():
+        content = safe_read_text(str(_LOG))
+        if content is None:
+            return ""
+        for line in content.splitlines():
             if line.strip():
                 e = json.loads(line)
                 if datetime.fromisoformat(e["ts"]) > cutoff:
@@ -205,7 +211,10 @@ def summary_tag() -> str:
     cutoff = datetime.now() - timedelta(hours=4)
     recent = []
     try:
-        for line in _LOG.read_text(encoding="utf-8").splitlines():
+        content = safe_read_text(str(_LOG))
+        if content is None:
+            return ""
+        for line in content.splitlines():
             if line.strip():
                 e = json.loads(line)
                 if datetime.fromisoformat(e["ts"]) > cutoff:

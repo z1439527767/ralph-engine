@@ -13,7 +13,7 @@ import json, os, subprocess, time, threading
 from pathlib import Path
 from datetime import datetime, timedelta
 from collections import Counter
-from src.config import STATE_DIR, PROJECT_ROOT
+from src.config import STATE_DIR, PROJECT_ROOT, safe_read_text
 
 HEARTBEAT_DIR = STATE_DIR / 'heartbeat'
 HEARTBEAT_DIR.mkdir(exist_ok=True)
@@ -91,7 +91,7 @@ class HealthMonitor:
         errors = []
         for fp in STATE_DIR.glob('**/*.json'):
             try:
-                json.loads(fp.read_text(encoding='utf-8'))
+                json.loads(safe_read_text(fp))
             except (json.JSONDecodeError, UnicodeDecodeError) as e:
                 errors.append({
                     'type': 'state_corruption',
@@ -150,15 +150,19 @@ class HealthMonitor:
 
         errors = []
         cutoff = datetime.now() - timedelta(hours=24)
-        with open(error_file, encoding='utf-8') as fh:
-            for line in fh:
-                try:
-                    e = json.loads(line)
-                    ts = datetime.fromisoformat(e.get('ts', '2000-01-01T00:00:00'))
-                    if ts > cutoff:
-                        errors.append(e)
-                except Exception:
-                    pass
+        content = safe_read_text(error_file)
+        if content is None:
+            return []
+        for line in content.splitlines():
+            if not line.strip():
+                continue
+            try:
+                e = json.loads(line)
+                ts = datetime.fromisoformat(e.get('ts', '2000-01-01T00:00:00'))
+                if ts > cutoff:
+                    errors.append(e)
+            except Exception:
+                pass
 
         findings = []
         error_msgs = [e.get('error', '')[:80] for e in errors]
@@ -178,7 +182,7 @@ class HealthMonitor:
             return None
 
         # Check if all declared deps are importable
-        deps = req_file.read_text().strip().split('\n')
+        deps = safe_read_text(req_file).strip().split('\n')
         missing = []
         for dep in deps:
             dep = dep.split('==')[0].split('>=')[0].strip()
@@ -217,12 +221,16 @@ class HealthMonitor:
             return 'No health checks run yet.'
 
         findings = []
-        with open(self.checks_file, encoding='utf-8') as fh:
-            for line in fh:
-                try:
-                    findings.append(json.loads(line))
-                except Exception:
-                    pass
+        content = safe_read_text(self.checks_file)
+        if content is None:
+            return 'No health checks run yet.'
+        for line in content.splitlines():
+            if not line.strip():
+                continue
+            try:
+                findings.append(json.loads(line))
+            except Exception:
+                pass
 
         last = findings[-1] if findings else {}
         return (f"Last check: {last.get('ts', 'never')}\n"
@@ -319,7 +327,7 @@ class IdleExplorer:
             if '__pycache__' in str(fp):
                 continue
             try:
-                content = fp.read_text(encoding='utf-8')
+                content = safe_read_text(fp)
                 if pattern.search(content):
                     results.append(str(fp))
             except Exception:
@@ -333,7 +341,7 @@ class IdleExplorer:
             if '__pycache__' in str(fp):
                 continue
             try:
-                lines = len(fp.read_text(encoding='utf-8').split('\n'))
+                lines = len(safe_read_text(fp).split('\n'))
                 if lines > 300:
                     results.append(f"{fp} ({lines} lines)")
             except Exception:
@@ -365,7 +373,7 @@ class IdleExplorer:
             if '__pycache__' in str(fp):
                 continue
             try:
-                content = fp.read_text(encoding='utf-8')
+                content = safe_read_text(fp)
                 # Hash first 500 chars as structural fingerprint
                 h = hashlib.md5(content[:500].encode()).hexdigest()
                 if h in hashes:
@@ -390,7 +398,7 @@ class IdleExplorer:
             if '__pycache__' in str(fp) or 'config.py' in str(fp):
                 continue
             try:
-                content = fp.read_text(encoding='utf-8')
+                content = safe_read_text(fp)
                 for p in patterns:
                     if re.search(p, content):
                         findings.append(str(fp))
@@ -497,7 +505,7 @@ class HeartbeatScheduler:
         state_file = HEARTBEAT_DIR / 'scheduler_state.json'
         if state_file.exists():
             try:
-                d = json.loads(state_file.read_text())
+                d = json.loads(safe_read_text(state_file))
                 self.heartbeat_count = d.get('heartbeat_count', 0)
             except Exception:
                 pass

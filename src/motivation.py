@@ -21,7 +21,7 @@ def mark_visited(fp):
 def _load_visits():
     if _VL.exists():
         try:
-            return json.loads(_VL.read_text())
+            return json.loads(safe_read_text(_VL))
         except Exception:
             pass
     return {}
@@ -48,7 +48,7 @@ def discover_hidden_connections():
     import_pattern = re.compile(r"(?:from\s+(src\S+)\s+import|import\s+(src\S+))")
     for p in Path(PROJECT_ROOT / "src").rglob("*.py"):
         try:
-            txt = p.read_text(encoding="utf-8")
+            txt = safe_read_text(p)
         except Exception:
             continue
         rel = str(p.relative_to(PROJECT_ROOT))
@@ -180,7 +180,7 @@ class MotivationEngine:
     def _load(self):
         if self._sf.exists():
             try:
-                self._sat = json.loads(self._sf.read_text())
+                self._sat = json.loads(safe_read_text(self._sf))
             except Exception:
                 pass
 

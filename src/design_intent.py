@@ -152,7 +152,7 @@ class DesignIntent:
         if not path.exists():
             return {'error': f'Not found: {path}'}
         try:
-            content = path.read_text(encoding='utf-8')
+            content = safe_read_text(path)
         except Exception as e:
             return {'error': str(e)}
         lines = content.split('\n')
@@ -380,7 +380,7 @@ class DesignIntent:
             cats = {s['category'] for s in r['signals']}
             content = ''
             try:
-                content = Path(r['file']).read_text(encoding='utf-8')
+                content = safe_read_text(r['file'])
             except Exception:
                 pass
             if not content.strip():

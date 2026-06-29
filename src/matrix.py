@@ -464,7 +464,7 @@ class SpecialistGenome:
         f = self._file()
         if f.exists():
             try:
-                data = json.loads(f.read_text())
+                data = json.loads(safe_read_text(f))
                 self.genes.update(data.get("genes", {}))
                 self.history = data.get("history", [])[-50:]
             except Exception:
@@ -774,7 +774,7 @@ class MatrixOrchestrator:
         f = self._lessons_file()
         if f.exists():
             try:
-                self.lessons = json.loads(f.read_text())
+                self.lessons = json.loads(safe_read_text(f))
             except Exception:
                 self.lessons = []
 

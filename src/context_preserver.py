@@ -130,7 +130,7 @@ class ContextPreserver:
     def _load(self):
         if self._state_file.exists():
             try:
-                d = json.loads(self._state_file.read_text())
+                d = json.loads(safe_read_text(self._state_file))
                 for th, fdata in d.get("fingerprints", {}).items():
                     fp = ContextFingerprint(
                         task_hash=th,
@@ -521,7 +521,7 @@ class ContextPreserver:
                         if path.exists():
                             cached = cache.get("Read", {"file_path": fp})
                             if cached is None:
-                                content = path.read_text(encoding="utf-8")
+                                content = safe_read_text(path)
                                 cache.set("Read", {"file_path": fp}, content)
                                 result["prewarmed_files"].append(fp)
                     except Exception:
@@ -554,7 +554,7 @@ class ContextPreserver:
                     if path.exists():
                         cached = cache.get("Read", {"file_path": fp})
                         if cached is None:
-                            content = path.read_text(encoding="utf-8")
+                            content = safe_read_text(path)
                             cache.set("Read", {"file_path": fp}, content)
                             prewarmed += 1
                 except Exception:

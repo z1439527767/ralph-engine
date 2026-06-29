@@ -123,7 +123,7 @@ class ConventionChecker:
         if any(s in str(fp) for s in self.SKIP):
             return
         try:
-            src_text = fp.read_text(encoding='utf-8')
+            src_text = safe_read_text(fp)
             lines = src_text.split('\n')
             n = len(lines)
         except Exception:

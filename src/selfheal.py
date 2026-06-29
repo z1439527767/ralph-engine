@@ -234,7 +234,7 @@ class ErrorOracle:
     def _load(self):
         if self._db_file.exists():
             try:
-                self._patterns = json.loads(self._db_file.read_text())
+                self._patterns = json.loads(safe_read_text(self._db_file))
             except Exception:
                 self._patterns = {}
 
@@ -505,7 +505,7 @@ class Checkpoint:
         """Return the last checkpoint's message tail, or None."""
         if self._file.exists():
             try:
-                data = json.loads(self._file.read_text(encoding="utf-8"))
+                data = json.loads(safe_read_text(self._file))
                 return data.get("messages_tail", [])
             except Exception:
                 pass

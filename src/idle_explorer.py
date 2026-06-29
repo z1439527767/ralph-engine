@@ -32,7 +32,7 @@ class IdleExplorer:
         f = IDLE_DIR / "findings.json"
         if f.exists():
             try:
-                self._findings = json.loads(f.read_text())[-100:]
+                self._findings = json.loads(safe_read_text(f))[-100:]
             except Exception:
                 pass
 
@@ -57,7 +57,7 @@ class IdleExplorer:
             if "__pycache__" in str(fp):
                 continue
             try:
-                content = fp.read_text("utf-8")
+                content = safe_read_text(fp)
             except Exception:
                 continue
             for pat, severity, tag, desc in patterns:

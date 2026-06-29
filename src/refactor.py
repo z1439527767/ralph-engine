@@ -41,7 +41,7 @@ def find_all_references(symbol_name: str) -> list[dict]:
         if "__pycache__" in str(fp) or fp.name == "__init__":
             continue
         try:
-            content = fp.read_text("utf-8")
+            content = safe_read_text(fp)
             tree = ast.parse(content, filename=str(fp))
         except Exception:
             continue
@@ -155,7 +155,7 @@ def rename_symbol(old_name: str, new_name: str, dry_run: bool = False) -> dict:
     for filepath, file_refs in by_file.items():
         try:
             full_path = PROJECT_ROOT / filepath
-            content = full_path.read_text("utf-8")
+            content = safe_read_text(full_path)
             lines = content.split("\n")
 
             # Process from bottom to top to preserve line numbers
@@ -229,7 +229,7 @@ def extract_function(
         return {"success": False, "error": f"File not found: {filepath}"}
 
     try:
-        content = full_path.read_text("utf-8")
+        content = safe_read_text(full_path)
         lines = content.split("\n")
     except Exception as e:
         return {"success": False, "error": str(e)}

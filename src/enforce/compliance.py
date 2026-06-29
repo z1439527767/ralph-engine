@@ -47,7 +47,7 @@ class ComplianceTracker:
             return
 
         try:
-            d = json.loads(f.read_text())
+            d = json.loads(safe_read_text(f))
             self.edit_count = d.get('edit_count', 0)
             self.total_edits = d.get('total_edits', 0)
             self.total_reviews = d.get('total_reviews', 0)

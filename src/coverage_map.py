@@ -67,7 +67,7 @@ class CoverageMap:
             )
             if not Path(cov_file).exists():
                 return {}
-            data = json.loads(Path(cov_file).read_text())
+            data = json.loads(safe_read_text(cov_file))
             return data
         except (subprocess.TimeoutExpired, FileNotFoundError, json.JSONDecodeError):
             return {}
@@ -93,7 +93,7 @@ class CoverageMap:
             if not full_path.exists():
                 continue
             try:
-                content = full_path.read_text("utf-8")
+                content = safe_read_text(full_path)
                 tree = ast.parse(content, filename=rel)
             except Exception:
                 continue
@@ -143,7 +143,7 @@ class CoverageMap:
         f = COVERAGE_DIR / "coverage_map.json"
         if f.exists():
             try:
-                data = json.loads(f.read_text())
+                data = json.loads(safe_read_text(f))
                 self.function_to_tests = defaultdict(list, data.get("function_to_tests", {}))
                 self.file_to_coverage = data.get("file_to_coverage", {})
             except Exception:

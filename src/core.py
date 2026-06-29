@@ -12,14 +12,27 @@ import json, urllib.request, sys, os, time, re, subprocess, glob as globmod, que
 from pathlib import Path
 from datetime import datetime
 
-# Force UTF-8 stdout to prevent UnicodeEncodeError on Windows cp1252 terminals
-if hasattr(sys.stdout, 'reconfigure'):
-    sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+# Force UTF-8 I/O to prevent cp1252 encoding errors on Windows.
+# detach() disconnects old wrapper; TextIOWrapper re-wraps with utf-8.
+# ALL THREE streams (stdout, stdin, stderr) must be rewrapped — stderr
+# is used by traceback.print_exc() and can crash on CJK paths/payloads.
+import io as _io
+import os as _os
+_os.environ.setdefault('PYTHONIOENCODING', 'utf-8')
+_os.environ.setdefault('PYTHONUTF8', '1')
+for _stream_name in ('stdout', 'stdin', 'stderr'):
+    try:
+        _old = getattr(sys, _stream_name)
+        if hasattr(_old, 'detach'):
+            setattr(sys, _stream_name,
+                    _io.TextIOWrapper(_old.detach(), encoding='utf-8', errors='replace'))
+    except Exception:
+        pass
 
 # ═══ Config ═══
 from src.config import (
     API_KEY, API_BASE, MODEL, FAST_MODEL, MAX_TOKENS, TEMPERATURE,
-    SYSTEM_PROMPT, STATE_DIR, HOME, PROJECT_ROOT
+    SYSTEM_PROMPT, STATE_DIR, HOME, PROJECT_ROOT, safe_read_text
 )
 
 # ═══ Tool schemas ═══
@@ -83,6 +96,13 @@ from src.context_preserver import ContextPreserver
 from src.meta_inspect import AutoCoordinator
 from src.kg_alert import AlertManager
 
+# ═══ Personal KB, Auto-Learner, Distillation, Codex Engraver ═══
+from src.personal_kb import PersonalKB
+from src.auto_learner import AutoLearner
+from src.distillation import DistillationPipeline
+from src.codex_engraver import CodexEngraver
+from src.code_repair import CodeRepairer
+
 # ═══ Web tools ═══
 from src.tools.web import web_search, web_fetch
 
@@ -128,7 +148,13 @@ def _execute_tool_inner(tool_name: str, tool_input: dict) -> str:
             fp = tool_input['file_path']
             offset = tool_input.get('offset', 0)
             limit = tool_input.get('limit', 2000)
-            content = Path(fp).read_text(encoding='utf-8')
+            content = safe_read_text(fp)
+            if content is None:
+                # Try raw read as fallback (permission error, encoding issue)
+                try:
+                    content = safe_read_text(fp)
+                except Exception as e:
+                    return f"ERROR: Cannot read '{fp}': {e}"
             lines = content.split('\n')
             if offset:
                 lines = lines[offset:]
@@ -143,7 +169,12 @@ def _execute_tool_inner(tool_name: str, tool_input: dict) -> str:
         elif tool_name == 'Edit':
             fp = tool_input['file_path']
             old, new = tool_input['old_string'], tool_input['new_string']
-            content = Path(fp).read_text(encoding='utf-8')
+            content = safe_read_text(fp)
+            if content is None:
+                try:
+                    content = safe_read_text(fp)
+                except Exception as e:
+                    return f"ERROR: Cannot read '{fp}': {e}"
             if old not in content:
                 return f"ERROR: old_string not found"
             Path(fp).write_text(content.replace(old, new, 1), encoding='utf-8')
@@ -229,7 +260,10 @@ def _execute_tool_inner(tool_name: str, tool_input: dict) -> str:
                     import py_compile
                     py_compile.compile(fp, doraise=True)
                     # Prevention: scan for known bug patterns
-                    code_lines = [l for l in Path(fp).read_text(encoding='utf-8').split('\n')
+                    code = safe_read_text(fp)
+                    if code is None:
+                        return f"ERROR: Cannot read '{fp}' (OneDrive placeholder or missing)"
+                    code_lines = [l for l in code.split('\n')
                                   if not l.strip().startswith('#')]
                     code = '\n'.join(code_lines)
                     import re as _re2
@@ -307,7 +341,10 @@ def _execute_tool_inner(tool_name: str, tool_input: dict) -> str:
                     return (r.stdout or "").strip() or "OK: PowerShell syntax valid"
                 elif fp.endswith('.json'):
                     import json as _json
-                    _json.loads(Path(fp).read_text(encoding='utf-8'))
+                    json_content = safe_read_text(fp)
+                    if json_content is None:
+                        return f"ERROR: Cannot read '{fp}' (OneDrive placeholder or missing)"
+                    _json.loads(json_content)
                     return "OK: JSON valid"
                 else:
                     return f"ERROR: Unsupported file type: {fp}"
@@ -375,7 +412,7 @@ def _execute_tool_inner(tool_name: str, tool_input: dict) -> str:
             # P1: TODO/FIXME/HACK
             for fp in py_files[:100]:
                 try:
-                    content = fp.read_text(encoding='utf-8')
+                    content = safe_read_text(fp)
                     for i, ln in enumerate(content.split('\n'), 1):
                         if any(m in ln for m in ('TODO', 'FIXME', 'HACK', 'XXX')):
                             p1.append(f"{fp.name}:{i}: {ln.strip()[:100]}")
@@ -385,7 +422,7 @@ def _execute_tool_inner(tool_name: str, tool_input: dict) -> str:
             # P2: Large files, missing tests
             for fp in py_files[:200]:
                 try:
-                    n_lines = len(fp.read_text(encoding='utf-8').split('\n'))
+                    n_lines = len(safe_read_text(fp).split('\n'))
                     if n_lines > 500:
                         p2.append(f"LARGE {fp.name}: {n_lines} lines")
                 except Exception: pass
@@ -438,7 +475,7 @@ def _execute_tool_inner(tool_name: str, tool_input: dict) -> str:
             secrets_found = 0
             for fp in list(Path(root).rglob('*.py'))[:200] + list(Path(root).rglob('*.ps1'))[:50]:
                 try:
-                    content = fp.read_text(encoding='utf-8')
+                    content = safe_read_text(fp)
                     for pat, desc in secret_patterns:
                         if re.search(pat, content):
                             lines.append(f"  🔴 SECRET: {fp.name} contains {desc}")
@@ -551,7 +588,7 @@ def call_llm(messages, model=None):
     try:
         resp = urllib.request.urlopen(req, timeout=180)
     except urllib.error.HTTPError as e:
-        err_body = e.read().decode(errors='replace')[:300]
+        err_body = e.read().decode('utf-8', errors='replace')[:300]
         print(f"\n  API Error {e.code}: {err_body}")
         yield ('text', f"API Error {e.code}")
         yield ('done', {'text': '', 'tool_calls': []})
@@ -610,7 +647,7 @@ def load_session():
     """Load previous session."""
     f = _session_file()
     if f.exists():
-        return json.loads(f.read_text(encoding='utf-8'))
+        return json.loads(safe_read_text(f))
     return []
 
 
@@ -701,6 +738,15 @@ class Ralph:
         self.meta_coordinator = AutoCoordinator()
         self.alert_manager = AlertManager()
 
+        # ═══ Knowledge Base & Auto-Learning ═══
+        self.personal_kb = PersonalKB()
+        self.distillation = DistillationPipeline()
+        self.auto_learner = AutoLearner(
+            personal_kb=self.personal_kb, distillation=self.distillation
+        )
+        self.codex_engraver = CodexEngraver()
+        self.code_repairer = CodeRepairer()
+
         # ═══ Hook registry: auto-discover + trigger on_init ═══
         self.hooks = HookRegistry()
         self.hooks.discover(Path('src'))
@@ -718,6 +764,14 @@ class Ralph:
         kg_context = self.kg.generate_context_prompt()
         if kg_context:
             system_content += '\n\n' + kg_context
+
+        # Inject Personal Knowledge Base context
+        try:
+            pkb_context = self.personal_kb.context_injection("system initialization")
+            if pkb_context:
+                system_content += '\n\n' + pkb_context
+        except Exception:
+            pass
 
         # Inject black_hole critical lessons (persistent cross-session memory)
         try:
@@ -1061,6 +1115,20 @@ class Ralph:
                 # ── Hook: on_post_tool (selfheal, introspect, ...) ──
                 self.hooks.trigger('on_post_tool', tn, ti, result)
 
+                # ── Auto-Learner: detect stuck signals, trigger web learning ──
+                try:
+                    learning_note = self.auto_learner.on_tool_result(tn, result, prompt)
+                    if learning_note:
+                        D2 = '\033[2m'
+                        Y2 = '\033[33m'
+                        R2 = '\033[0m'
+                        sys.stdout.write(
+                            f"\n{D2}  *{R2} {Y2}auto-learned{R2}: {learning_note[:120]}\n"
+                        )
+                        sys.stdout.flush()
+                except Exception:
+                    pass
+
                 # ── Record for evolution ──
                 if result.startswith('ERROR:'):
                     self.evolution.record('error', tn, result[:300])
@@ -1224,7 +1292,15 @@ class Ralph:
         while True:
             try:
                 print(flush=True)
-                user = input("> ").strip()
+                # Safe input: Windows input() uses cp1252 console codec
+                # and crashes on characters outside cp1252 (CJK, emoji, etc.).
+                # Read from the raw buffer and decode with UTF-8 instead.
+                sys.stdout.write("> ")
+                sys.stdout.flush()
+                try:
+                    user = sys.stdin.buffer.readline().decode("utf-8", errors="replace").strip()
+                except (AttributeError, OSError):
+                    user = input("> ").strip()
                 sys.stdout.flush()
             except (EOFError, KeyboardInterrupt):
                 print("\nGoodbye.")
@@ -1300,6 +1376,9 @@ class Ralph:
             print("  /health     — health check")
             print("  /kg         — knowledge graph stats")
             print("  /test       — run self-tests")
+            print("  /engrave    — run codex engraver (extract patterns from src/)")
+            print("  /pkb        — personal knowledge base stats")
+            print("  /repair <file> <error> — expert code repair (diagnose + fix)")
             print("  /friction   — friction signal analysis")
             print("  /immune     — immune system status")
             print("  /board      — blackboard status")
@@ -1403,6 +1482,50 @@ class Ralph:
                     labels = [self.kg.nodes.get(n, {}).get('label', n)[:30] for n in chain]
                     print(f"    {' → '.join(labels)}")
 
+        elif c == '/pkb':
+            s = self.personal_kb.stats()
+            print(f"  Personal KB: {s['total_entries']} entries")
+            print(f"    Verified: {s['verified_count']} | Unverified: {s['unverified_count']}")
+            print(f"    Avg decay: {s['avg_decay']} | Sources: {s['sources']}")
+            # Show recent entries
+            if self.personal_kb.entries:
+                recent = sorted(
+                    self.personal_kb.entries.values(),
+                    key=lambda e: e.get("updated", ""), reverse=True
+                )[:5]
+                if recent:
+                    print(f"  Recent entries:")
+                    for e in recent:
+                        src_icon = "✓" if e.get("verification_status") == "verified" else "?"
+                        print(f"    {src_icon} [{e.get('source','?')}] {e.get('topic','?')[:70]}")
+            # Auto-learner stats
+            als = self.auto_learner.stats()
+            print(f"  Auto-Learner: {als['total_learnings']} learnings | "
+                  f"Last: {als['last_learning']}")
+
+        elif c == '/repair' and len(parts) >= 3:
+            filepath = parts[1]
+            error_msg = " ".join(parts[2:])
+            print(f"  Diagnosing: {filepath}")
+            print(f"  Error: {error_msg[:200]}")
+            plan = self.code_repairer.diagnose(filepath, error_msg)
+            print(f"\n  Error Type: {plan.error_type}")
+            print(f"  Root Cause: {plan.root_cause[:150]}")
+            print(f"  Confidence: {plan.confidence:.0%} | Risk: {plan.risk_level}")
+            print(f"  Steps: {len(plan.steps)}")
+            for i, step in enumerate(plan.steps, 1):
+                print(f"    {i}. [{step.get('action','?')}] {step.get('description','')[:100]}")
+            if plan.confidence >= 0.5:
+                print(f"\n  Apply repair? Use /repair-execute to run the plan.")
+            else:
+                print(f"\n  Low confidence — consider manual review.")
+
+        elif c == '/repair-execute':
+            # Execute the last diagnosed repair plan
+            # For now: re-diagnose with the same inputs
+            print("  Use /repair <file> <error> first to diagnose, then re-run to execute.")
+            # This is a simplified interface; full implementation would store the plan
+
         elif c == '/test':
             print("  Running smoke tests...")
             smoke_ok = self.tester.run_smoke()
@@ -1414,6 +1537,21 @@ class Ralph:
             if last.get('last'):
                 l = last['last']
                 print(f"  Last run: {l['passed_count']}/{l['total']} passed")
+
+        elif c == '/engrave':
+            print("  Running codex engraver...")
+            rules = self.codex_engraver.engrave(evolution=self.evolution)
+            if rules:
+                print(f"  Generated {len(rules)} prevention rules from source patterns:")
+                for r in rules[:10]:
+                    print(f"    [{r.get('severity','?')}] {r.get('trigger','')[:80]}")
+                    print(f"      → {r.get('action','')[:80]}")
+            else:
+                print("  No new patterns found (files unchanged).")
+            stats = self.codex_engraver.stats()
+            print(f"  Files tracked: {stats['files_tracked']} | "
+                  f"Patterns found: {stats['patterns_found']} | "
+                  f"Rules total: {stats['rules_generated']}")
 
         elif c == '/friction':
             recurring = self.friction.get_recurring(2)

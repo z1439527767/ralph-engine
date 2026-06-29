@@ -15,7 +15,7 @@ Fingerprint: keywords from summary + fix, matched by Jaccard overlap.
 import json, re, hashlib
 from datetime import datetime
 from collections import Counter
-from src.config import STATE_DIR
+from src.config import safe_read_text, STATE_DIR
 
 BH_DIR = STATE_DIR / "black_hole"
 BH_DIR.mkdir(parents=True, exist_ok=True)
@@ -45,7 +45,10 @@ def _load():
     _fingerprints = {}
     if _LESSONS_FILE.exists():
         try:
-            for line in _LESSONS_FILE.read_text(encoding="utf-8").splitlines():
+            content = safe_read_text(str(_LESSONS_FILE))
+            if content is None:
+                return
+            for line in content.splitlines():
                 line = line.strip()
                 if line:
                     _lessons.append(json.loads(line))

@@ -43,7 +43,7 @@ class ExplorationMemory:
         f = EXPLORE_DIR / "observations.json"
         if f.exists():
             try:
-                data = json.loads(f.read_text())
+                data = json.loads(safe_read_text(f))
                 self.observations = data.get("observations", [])[-500:]
                 self.patterns = data.get("patterns", {})
                 self._crystallized = set(data.get("crystallized", []))

@@ -74,7 +74,7 @@ class HealValidator:
     def _load(self):
         if self._state_file.exists():
             try:
-                d = json.loads(self._state_file.read_text())
+                d = json.loads(safe_read_text(self._state_file))
                 raw_records = d.get("records", {})
                 for fp, recs in raw_records.items():
                     self._records[fp] = [HealRecord(**r) for r in recs]

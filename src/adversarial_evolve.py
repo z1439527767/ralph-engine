@@ -158,7 +158,7 @@ class AdversarialAgent:
     def _load(self):
         if self._state_file.exists():
             try:
-                d = json.loads(self._state_file.read_text())
+                d = json.loads(safe_read_text(self._state_file))
                 self._vector_effectiveness = defaultdict(
                     lambda: {"challenges": 0, "accepted": 0, "led_to_improvement": 0},
                     d.get("vector_effectiveness", {}),

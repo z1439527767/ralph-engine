@@ -8,6 +8,7 @@ Safe by default: never --force, never --no-verify, never push to main.
 import subprocess
 from pathlib import Path
 from datetime import datetime
+from src.config import safe_read_text
 
 def _run(cmd: list[str], cwd: str = None, timeout: int = 30) -> tuple[int, str, str]:
     """Run a git command. Returns (returncode, stdout, stderr)."""
@@ -300,7 +301,7 @@ def git_undo_safeedit_backup(filepath: str) -> str:
 
     latest = backups[0]
     try:
-        content = latest.read_text(encoding="utf-8")
+        content = safe_read_text(latest)
         Path(filepath).write_text(content, encoding="utf-8")
         ts = datetime.fromtimestamp(latest.stat().st_mtime).strftime("%Y-%m-%d %H:%M:%S")
         return (

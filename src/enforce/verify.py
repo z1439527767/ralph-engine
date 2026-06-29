@@ -17,6 +17,7 @@ from typing import Optional
 
 # ── NoneType concat prevention (shared with gates.py) ──
 from .gates import _check_none_concat_content
+from ..config import safe_read_text
 
 class AutoVerify:
     """Run syntax/reference checks after every file write."""
@@ -113,7 +114,9 @@ class AutoVerify:
         on both operands (including one-side bypass and cross-line).
         """
         try:
-            content = Path(fp).read_text(encoding="utf-8")
+            content = safe_read_text(fp)
+            if content is None:
+                return None  # placeholder or missing, skip
             if _check_none_concat_content(content):
                 return (
                     "NONETYPE-PREVENT: Unsafe subprocess output concatenation. "
@@ -159,7 +162,9 @@ class AutoVerify:
     def _import_check(fp: str) -> Optional[str]:
         """Verify that imports in the file still resolve."""
         try:
-            content = Path(fp).read_text(encoding="utf-8")
+            content = safe_read_text(fp)
+            if content is None:
+                return None
             imports = re.findall(
                 r"^(?:from\s+(\S+)\s+import|import\s+(\S+))", content, re.MULTILINE
             )
@@ -203,7 +208,10 @@ class AutoVerify:
     def _json(fp: str) -> Optional[str]:
         """JSON validation."""
         try:
-            json.loads(Path(fp).read_text(encoding="utf-8"))
+            content = safe_read_text(fp)
+            if content is None:
+                return None
+            json.loads(content)
         except json.JSONDecodeError as e:
             return f"JSON error: {e}"
         except Exception as e:
@@ -220,11 +228,16 @@ class AutoVerify:
         try:
             import tomllib
 
-            tomllib.loads(Path(fp).read_text(encoding="utf-8"))
+            content = safe_read_text(fp)
+            if content is None:
+                return None
+            tomllib.loads(content)
         except ImportError:
             # Fallback: basic bracket/pair check
             try:
-                content = Path(fp).read_text(encoding="utf-8")
+                content = safe_read_text(fp)
+                if content is None:
+                    return None
                 # Check bracket balance
                 if content.count("[") != content.count("]"):
                     return "TOML: unbalanced brackets"
@@ -246,11 +259,16 @@ class AutoVerify:
         try:
             import yaml
 
-            yaml.safe_load(Path(fp).read_text(encoding="utf-8"))
+            content = safe_read_text(fp)
+            if content is None:
+                return None
+            yaml.safe_load(content)
         except ImportError:
             # Fallback: basic indentation / structure check
             try:
-                content = Path(fp).read_text(encoding="utf-8")
+                content = safe_read_text(fp)
+                if content is None:
+                    return None
                 # Check for tab indentation (YAML forbids tabs)
                 for i, line in enumerate(content.split("\n"), 1):
                     if line.startswith("\t"):
@@ -310,7 +328,9 @@ class AutoVerify:
     def _bracket_check(fp: str, lang: str) -> Optional[str]:
         """Basic bracket/quote balance check for any code file."""
         try:
-            content = Path(fp).read_text(encoding="utf-8")
+            content = safe_read_text(fp)
+            if content is None:
+                return None
             pairs = [("(", ")"), ("[", "]"), ("{", "}")]
             for op, cl in pairs:
                 if content.count(op) != content.count(cl):

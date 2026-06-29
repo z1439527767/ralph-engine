@@ -152,7 +152,7 @@ class ErrorDB:
     def _load(self):
         if self._db_file.exists():
             try:
-                self._errors = json.loads(self._db_file.read_text())
+                self._errors = json.loads(safe_read_text(self._db_file))
             except Exception:
                 pass
 
@@ -331,7 +331,7 @@ class IntrinsicMotivation:
     def _load(self):
         if self._state_file.exists():
             try:
-                d = json.loads(self._state_file.read_text())
+                d = json.loads(safe_read_text(self._state_file))
                 self.curiosity = d.get("curiosity", 0.5)
                 self.competence = d.get("competence", 0.5)
                 self.autonomy = d.get("autonomy", 0.3)
@@ -346,7 +346,7 @@ class IntrinsicMotivation:
                 pass
         if self._novelty_file.exists():
             try:
-                d = json.loads(self._novelty_file.read_text())
+                d = json.loads(safe_read_text(self._novelty_file))
                 self._novelty_hashes = set(d.get("hashes", []))
             except Exception:
                 pass
@@ -849,7 +849,7 @@ class ExplorationMap:
     def _load(self):
         if self._map_file.exists():
             try:
-                d = json.loads(self._map_file.read_text())
+                d = json.loads(safe_read_text(self._map_file))
                 self._files = d.get("files", {})
                 self._dirs = d.get("dirs", {})
                 self._total_files = d.get("total_files", 0)
@@ -860,7 +860,7 @@ class ExplorationMap:
                 pass
         if self._gap_file.exists():
             try:
-                d = json.loads(self._gap_file.read_text())
+                d = json.loads(safe_read_text(self._gap_file))
                 self._gaps = d.get("gaps", [])
             except Exception:
                 pass
@@ -1534,7 +1534,7 @@ class CompetenceMastery:
     def _load(self):
         if self._state_file.exists():
             try:
-                d = json.loads(self._state_file.read_text())
+                d = json.loads(safe_read_text(self._state_file))
                 self._history = d.get("history", {})
                 self._achievements = d.get("achievements", [])
                 self._mastery_goal = d.get("mastery_goal", {})
@@ -2072,7 +2072,7 @@ class ConnectionEngine:
     def _load(self):
         if self._state_file.exists():
             try:
-                d = json.loads(self._state_file.read_text())
+                d = json.loads(safe_read_text(self._state_file))
                 self._graph = d.get("graph", {})
                 self._aha_moments = d.get("aha_moments", [])
                 self._clusters = d.get("clusters", [])
@@ -2664,7 +2664,7 @@ class AutonomyEngine:
     def _load(self):
         if self._state_file.exists():
             try:
-                d = json.loads(self._state_file.read_text())
+                d = json.loads(safe_read_text(self._state_file))
                 self._permission_level = d.get("permission_level", 0)
                 self._auto_approved = d.get("auto_approved", 0)
                 self._auto_rejected = d.get("auto_rejected", 0)
@@ -3102,7 +3102,7 @@ class ProactiveCheckin:
     def _load(self):
         if self._state_file.exists():
             try:
-                d = json.loads(self._state_file.read_text())
+                d = json.loads(safe_read_text(self._state_file))
                 self._reported = set(d.get("reported", []))
                 self._total_checkins = d.get("total_checkins", 0)
             except Exception:
@@ -3370,7 +3370,7 @@ class AutonomousActivation:
     def _load(self):
         if self._state_file.exists():
             try:
-                d = json.loads(self._state_file.read_text())
+                d = json.loads(safe_read_text(self._state_file))
                 self._fire_counts = d.get("fire_counts", {})
                 self._last_fired = d.get("last_fired", {})
             except Exception:
@@ -3704,7 +3704,7 @@ class Intuition:
     def _load(self):
         if self._intuition_file.exists():
             try:
-                self._patterns = json.loads(self._intuition_file.read_text())
+                self._patterns = json.loads(safe_read_text(self._intuition_file))
                 for v in self._patterns.values():
                     if isinstance(v.get("outcomes"), dict):
                         v["outcomes"] = Counter(v["outcomes"])

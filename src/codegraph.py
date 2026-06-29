@@ -7,40 +7,23 @@ Analysis: shortest path, hotspots, cycles, impact, dead code, complexity.
 import ast
 import hashlib
 import json
-import os
 import re
 import subprocess
 import sys
 from pathlib import Path
 from collections import defaultdict, deque
-from src.config import STATE_DIR, PROJECT_ROOT
+from src.config import STATE_DIR, PROJECT_ROOT, safe_read_text
 from src.audit import log_error as _audit_log_error
 
 GRAPH_DIR = STATE_DIR / "codegraph"
 GRAPH_DIR.mkdir(exist_ok=True)
 
-# ── OneDrive placeholder guard ──
-# cloud-only files report st_size==0 but exist on disk;
-# reading them raises OSError 22 "Invalid argument".
-# Use os.open with O_RDONLY|O_BINARY to detect before read.
-_O_BINARY = getattr(os, "O_BINARY", 0)
-
 def _read_safe(fp: Path) -> str | None:
     """Read a file safely, skipping OneDrive cloud-only placeholders."""
-    if not fp.exists():
-        return None
-    try:
-        if fp.stat().st_size == 0:
-            # Could be legit empty or a OneDrive placeholder
-            try:
-                fd = os.open(str(fp), os.O_RDONLY | _O_BINARY)
-                os.close(fd)
-            except OSError:
-                return None  # placeholder — skip
-        return fp.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as e:
-        _audit_log_error("codegraph._read_safe", f"{fp}: {e}")
-        return None
+    result = safe_read_text(fp)
+    if result is None and fp.exists():
+        _audit_log_error("codegraph._read_safe", f"{fp}: unreadable (placeholder or error)")
+    return result
 
 class GraphNode:
     __slots__ = ("id", "kind", "name", "file", "line")
@@ -163,7 +146,7 @@ class CodeGraph:
     def _load_cache(self):
         if not self._cache_file.exists(): return False
         try:
-            d=json.loads(self._cache_file.read_text())
+            d=json.loads(safe_read_text(self._cache_file))
             self.nodes={nid:GraphNode(**nd) for nid,nd in d.get("nodes",{}).items()}
             self.edges=[GraphEdge(**ed) for ed in d.get("edges",[])]
             self._file_hashes=d.get("files",{})

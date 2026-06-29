@@ -131,7 +131,7 @@ class ProgressTracker:
     def _load(self):
         if self._state_file.exists():
             try:
-                d = json.loads(self._state_file.read_text())
+                d = json.loads(safe_read_text(self._state_file))
                 self._snapshots = d.get("snapshots", [])
                 self._baseline = d.get("baseline", {})
                 ts = d.get("roadmap_created", "")

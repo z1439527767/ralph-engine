@@ -37,7 +37,7 @@ class MemoryLayer:
     def _load(self):
         if self.file_path.exists():
             try:
-                self.entries = json.loads(self.file_path.read_text())
+                self.entries = json.loads(safe_read_text(self.file_path))
             except Exception:
                 pass
 

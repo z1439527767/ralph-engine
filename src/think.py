@@ -236,7 +236,7 @@ class Metacognition:
         f = self._file()
         if f.exists():
             try:
-                d = json.loads(f.read_text())
+                d = json.loads(safe_read_text(f))
                 self.decisions = d.get('decisions', [])
                 self.outcomes = d.get('outcomes', [])
                 self.strategy_scores = d.get('strategy_scores', self.strategy_scores)

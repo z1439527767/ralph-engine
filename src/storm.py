@@ -63,7 +63,7 @@ class Grounder:
         # Phase 2: extract symbols from matched files
         for fp in result.files[:max_files]:
             try:
-                content = Path(fp).read_text(encoding="utf-8")
+                content = safe_read_text(fp)
                 funcs = re.findall(r"^def\s+(\w+)", content, re.MULTILINE)
                 classes = re.findall(r"^class\s+(\w+)", content, re.MULTILINE)
                 imports = re.findall(

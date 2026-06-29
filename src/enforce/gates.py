@@ -23,6 +23,7 @@ from pathlib import Path
 from dataclasses import dataclass, field
 from datetime import datetime
 
+from ..config import safe_read_text
 from .compliance import ComplianceTracker
 from .prevention_registry import register_prevention_rule
 
@@ -769,7 +770,7 @@ class PreGate:
             p = Path(filepath)
             if not p.exists():
                 return False
-            return old_string not in p.read_text(encoding="utf-8")
+            return old_string not in safe_read_text(filepath)
         except Exception:
             return False
 
@@ -927,7 +928,9 @@ class PostGate:
         4x NoneType recurrence.
         """
         try:
-            content = Path(filepath).read_text(encoding="utf-8")
+            content = safe_read_text(filepath)
+            if content is None:
+                return ""  # placeholder or missing, skip
         except Exception:
             return ""  # can't read, skip
 

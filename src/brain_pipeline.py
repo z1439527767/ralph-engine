@@ -91,6 +91,22 @@ def _perceive(user_input: str, ctx_parts: list):
     except Exception:
         pass
 
+    # Personal Knowledge Base
+    try:
+        ctx = r.personal_kb.context_injection(user_input)
+        if ctx:
+            ctx_parts.append(ctx)
+    except Exception:
+        pass
+
+    # Auto-Learner context
+    try:
+        ctx = r.auto_learner.context_injection(user_input)
+        if ctx:
+            ctx_parts.append(ctx)
+    except Exception:
+        pass
+
     # Blackboard
     try:
         pending = r.blackboard.get_all_pending()

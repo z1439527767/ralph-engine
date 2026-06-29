@@ -76,7 +76,7 @@ class SymbolIndex:
         for fp in py_files:
             rel = str(fp.relative_to(PROJECT_ROOT)).replace("\\", "/")
             try:
-                content = fp.read_text("utf-8")
+                content = safe_read_text(fp)
             except Exception:
                 continue
             h = hashlib.md5(content.encode()).hexdigest()[:12]
@@ -108,7 +108,7 @@ class SymbolIndex:
         """Parse a single file and extract all symbols."""
         rel = str(fp.relative_to(PROJECT_ROOT)).replace("\\", "/")
         try:
-            content = fp.read_text("utf-8")
+            content = safe_read_text(fp)
             tree = ast.parse(content, filename=rel)
         except (SyntaxError, Exception):
             return
@@ -199,7 +199,7 @@ class SymbolIndex:
         for fp in changed_files:
             rel = str(fp.relative_to(PROJECT_ROOT)).replace("\\", "/")
             try:
-                content = fp.read_text("utf-8")
+                content = safe_read_text(fp)
                 tree = ast.parse(content, filename=rel)
             except Exception:
                 continue

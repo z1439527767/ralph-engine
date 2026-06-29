@@ -194,7 +194,7 @@ class SalienceGate:
     def _load_state(self) -> dict:
         if self.state_file.exists():
             try:
-                return json.loads(self.state_file.read_text())
+                return json.loads(safe_read_text(self.state_file))
             except Exception:
                 pass
         return {
@@ -388,7 +388,7 @@ class ImmuneSystem:
     def _load_vaccines(self):
         if self.vaccines_file.exists():
             try:
-                data = json.loads(self.vaccines_file.read_text())
+                data = json.loads(safe_read_text(self.vaccines_file))
                 self.vaccines = data.get("vaccines", [])
             except Exception:
                 pass
@@ -892,7 +892,7 @@ class PreCommitPipeline:
                     errors.append({"file": fp, "error": str(e)})
             elif fp.endswith(".json"):
                 try:
-                    json.loads(Path(fp).read_text(encoding="utf-8"))
+                    json.loads(safe_read_text(fp))
                 except json.JSONDecodeError as e:
                     errors.append({"file": fp, "error": str(e)})
 
@@ -909,7 +909,7 @@ class PreCommitPipeline:
         for fp in files:
             try:
                 # Find defined symbols
-                content = Path(fp).read_text(encoding="utf-8")
+                content = safe_read_text(fp)
                 symbols = set(re.findall(r"(?:def|class)\s+(\w+)", content))
                 for sym in symbols:
                     try:
@@ -1021,7 +1021,7 @@ class Blackboard:
         if not result_file.exists():
             return {"error": f"No result for task {task_id} from {agent}"}
         try:
-            return json.loads(result_file.read_text())
+            return json.loads(safe_read_text(result_file))
         except Exception as e:
             return {"error": str(e)}
 
@@ -1046,7 +1046,7 @@ class Blackboard:
         tasks = []
         for tf in sorted(inbox.glob("task-*.json")):
             try:
-                data = json.loads(tf.read_text())
+                data = json.loads(safe_read_text(tf))
                 if data.get("status") == "pending":
                     tasks.append(data)
             except Exception:
@@ -1068,7 +1068,7 @@ class Blackboard:
         current = {}
         if status_file.exists():
             try:
-                current = json.loads(status_file.read_text())
+                current = json.loads(safe_read_text(status_file))
             except Exception:
                 pass
 

@@ -49,7 +49,7 @@ class KnowledgeGraph:
         if not f.exists():
             return
         try:
-            d = json.loads(f.read_text())
+            d = json.loads(safe_read_text(f))
             self.nodes = d.get("nodes", {})
             self.edges = d.get("edges", [])
         except Exception:
@@ -258,7 +258,7 @@ class KnowledgeGraph:
         file_id = self._ensure_file_node(filepath)
 
         try:
-            content = path.read_text(encoding="utf-8")
+            content = safe_read_text(path)
         except Exception:
             return
 

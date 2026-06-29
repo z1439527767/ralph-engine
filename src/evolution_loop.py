@@ -32,7 +32,7 @@ class EvolutionLoop:
         f = EVOLVE_DIR / "evolution.json"
         if f.exists():
             try:
-                data = json.loads(f.read_text())
+                data = json.loads(safe_read_text(f))
                 self.baselines = data.get("baselines", {})
                 self.history = data.get("history", [])[-50:]
             except Exception:
@@ -149,7 +149,7 @@ class EvolutionLoop:
             from src.enforce.gates import _check_none_concat_content
             bad = sum(1 for f in Path("src").rglob("*.py")
                       if "__pycache__" not in str(f)
-                      and _check_none_concat_content(f.read_text("utf-8")))
+                      and _check_none_concat_content(safe_read_text(f)))
             scores["self_trigger_count"] = bad
         except Exception:
             scores["self_trigger_count"] = -1

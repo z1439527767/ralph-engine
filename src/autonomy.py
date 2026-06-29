@@ -41,7 +41,7 @@ class PriorityQueue:
     def _load(self):
         if self.queue_file.exists():
             try:
-                self.tasks = json.loads(self.queue_file.read_text())
+                self.tasks = json.loads(safe_read_text(self.queue_file))
             except Exception:
                 pass
 
@@ -164,7 +164,7 @@ class HebbianRouter:
     def _load(self):
         if self.connectome_file.exists():
             try:
-                data = json.loads(self.connectome_file.read_text())
+                data = json.loads(safe_read_text(self.connectome_file))
                 self.connectome = defaultdict(
                     dict, {k: v for k, v in data.get("weights", {}).items()}
                 )
@@ -313,7 +313,7 @@ class AnomalyDetector:
     def _load(self):
         if self.pattern_file.exists():
             try:
-                self.patterns = json.loads(self.pattern_file.read_text())
+                self.patterns = json.loads(safe_read_text(self.pattern_file))
             except Exception:
                 pass
 
@@ -408,7 +408,7 @@ class SelfGovernor:
     def _load(self):
         if self.cycle_file.exists():
             try:
-                data = json.loads(self.cycle_file.read_text())
+                data = json.loads(safe_read_text(self.cycle_file))
                 self.cycle_count = data.get("cycle_count", 0)
                 self.streak = data.get("streak", 0)
                 self.last_score = data.get("last_score", 0)

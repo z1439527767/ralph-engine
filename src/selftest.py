@@ -115,7 +115,7 @@ class SmokeTests(TestSuite):
             from src.core import execute_tool
 
             execute_tool("Write", {"file_path": str(test_file), "content": "smoke test"})
-            t.passed = test_file.exists() and test_file.read_text() == "smoke test"
+            t.passed = test_file.exists() and safe_read_text(test_file) == "smoke test"
             test_file.unlink(missing_ok=True)
         except Exception as e:
             t.error = str(e)
@@ -160,7 +160,7 @@ class SmokeTests(TestSuite):
             execute_tool(
                 "Edit", {"file_path": str(test_file), "old_string": "hello", "new_string": "hi"}
             )
-            content = test_file.read_text()
+            content = safe_read_text(test_file)
             t.passed = content == "hi world"
             test_file.unlink(missing_ok=True)
         except Exception as e:
@@ -222,7 +222,7 @@ class SmokeTests(TestSuite):
             test_file = TEST_DIR / "_smoke_state.json"
             data = {"test": True, "ts": datetime.now().isoformat()}
             test_file.write_text(json.dumps(data))
-            loaded = json.loads(test_file.read_text())
+            loaded = json.loads(safe_read_text(test_file))
             t.passed = loaded.get("test") == True
             test_file.unlink(missing_ok=True)
         except Exception as e:
@@ -488,7 +488,7 @@ class RegressionTests(TestSuite):
             }
 
             if self.baseline_file.exists():
-                baseline = json.loads(self.baseline_file.read_text())
+                baseline = json.loads(safe_read_text(self.baseline_file))
                 import_regression = current["import"] > baseline["import"] * 1.5
                 read_regression = current["read"] > baseline["read"] * 1.5
                 t.passed = not (import_regression or read_regression)

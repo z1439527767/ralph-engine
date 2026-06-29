@@ -76,7 +76,7 @@ class RiskScorer:
         try:
             f = self._edit_log_file()
             if f.exists():
-                raw = json.loads(f.read_text())
+                raw = json.loads(safe_read_text(f))
                 for fp, entries in raw.items():
                     self._edit_log[fp] = entries
         except Exception:

@@ -1,5 +1,6 @@
 """Scan for subprocess.run violations: missing text=True/encoding/errors."""
 from pathlib import Path
+from src.config import safe_read_text
 
 src = Path('src')
 violations = []
@@ -7,7 +8,7 @@ for fp in sorted(src.rglob('*.py')):
     if '__pycache__' in str(fp):
         continue
     try:
-        c = fp.read_text('utf-8')
+        c = safe_read_text(fp)
     except Exception:
         continue
     if 'subprocess.run' not in c:

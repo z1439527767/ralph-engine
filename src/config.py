@@ -24,7 +24,7 @@ def _load_json_config(*paths: Path) -> dict:
     for p in paths:
         if p.exists():
             try:
-                data = json.loads(p.read_text())
+                data = json.loads(p.read_text(encoding="utf-8"))
                 if isinstance(data, dict):
                     # Deep merge top-level keys
                     for k, v in data.items():
@@ -102,6 +102,37 @@ ERROR_PATTERN_THRESHOLD = 3      # auto-flag after N same errors
 # ═══ PATHS ═══
 STATE_DIR = HOME / '.ralph'
 STATE_DIR.mkdir(exist_ok=True)
+
+# ═══ OneDrive placeholder guard ═══
+# Cloud-only files report st_size==0 but exist on disk.
+# Reading them raises OSError(22, "Invalid argument") on Windows.
+# Use os.open with O_RDONLY|O_BINARY to detect before read.
+_O_BINARY = getattr(os, "O_BINARY", 0)
+
+def safe_read_text(filepath: Path | str) -> str | None:
+    """Read a file safely, returning None for OneDrive cloud-only placeholders.
+
+    Returns None for: missing files, OneDrive placeholders, permission errors.
+    Use this for best-effort reads where skipping is acceptable.
+    For critical reads, fall back to Path.read_text() directly.
+    """
+    fp = Path(filepath)
+    if not fp.exists():
+        return None
+    try:
+        st = fp.stat()
+        if st.st_size == 0:
+            # Could be legit empty or a OneDrive placeholder
+            try:
+                fd = os.open(str(fp), os.O_RDONLY | _O_BINARY)
+                os.close(fd)
+            except OSError:
+                return None  # placeholder — skip
+        return fp.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    except UnicodeDecodeError:
+        return None
 
 # ═══ SYSTEM PROMPT (minimal — enforcement is in code) ═══
 _PROJECT_PATH = PROJECT_ROOT.as_posix()
