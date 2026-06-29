@@ -17,7 +17,8 @@ _LOG = _CONS_DIR / "consequences.jsonl"
 
 
 def record(gate: str, tool: str, reason: str, file_path: str = "",
-           consequence: str = "blocked", severity: str = "info"):
+           consequence: str = "blocked", severity: str = "info",
+           command: str = ""):
     """Record a single enforcement action.
 
     gate: pregate, postgate, verify, compliance, audit, immune, black_hole
@@ -25,6 +26,7 @@ def record(gate: str, tool: str, reason: str, file_path: str = "",
     reason: why blocked/failed
     file_path: affected file (may be empty)
     consequence: blocked, warned, auto_healed, retried, manual_fix
+    command: the Bash command text (for DESTRUCTIVE/PRECOMMIT blocks)
     """
     entry = {
         "ts": datetime.now().isoformat(),
@@ -35,6 +37,8 @@ def record(gate: str, tool: str, reason: str, file_path: str = "",
         "consequence": consequence,
         "severity": severity,
     }
+    if command:
+        entry["command"] = command[:500]
     with open(_LOG, "a", encoding="utf-8") as f:
         f.write(json.dumps(entry, ensure_ascii=False) + "\n")
 

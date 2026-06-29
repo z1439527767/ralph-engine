@@ -665,6 +665,12 @@ class PreGate:
         # Chain-command: detect python -c as dominant intent (cd X && python -c "...")
         if PreGate._PYTHON_INLINE_RE.search(cmd_stripped):
             return False
+        # General Python presence: if python/py appears as a word anywhere
+        # in the command, the dominant intent is Python execution.  Defer to
+        # ImmuneSystem for Python-specific checks.  Prevents false DESTRUCTIVE
+        # on pytest -k "rm -rf", python -m module args, etc.
+        if re.search(r'\b(?:python\d*|py)\b', cmd_stripped, re.IGNORECASE):
+            return False
 
         dangerous = [
             "rm -rf",
