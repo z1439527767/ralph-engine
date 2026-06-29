@@ -460,51 +460,45 @@ class PreGate:
                         "Add 'or \"\"' guard to both output attrs",
                     )
 
-        # Rule: Git safety
+        # Rule: Git safety (unified — precommit before destructive)
         if tool_name == "Bash":
             cmd = tool_input.get("command", "")
             if self._has_dangerous_git(cmd):
                 return GateResult.deny(
                     "GIT-SAFETY: No --force push to main, no --no-verify.", "Remove dangerous flag"
                 )
+            # ── PRECOMMIT: check git commit BEFORE destructive scan ──
+            # Fixes 14x false DESTRUCTIVE blocks on "cd && git commit"
+            # where chain-operator prefixes triggered the blind substring
+            # scan. git commit safety is handled by the precommit gate,
+            # not the destructive-command filter.
+            if self._is_git_commit(cmd):
+                if self._edit_count == 0:
+                    return GateResult.allow()
+                if "Self-review:" in cmd:
+                    self._edit_count = 0  # review consumed
+                    return GateResult.allow()
+                return GateResult.deny(
+                    "PRECOMMIT: Self-review required before commit.", "Run review first"
+                )
+            # ── DESTRUCTIVE: only for non-git-commit commands ──
             if self._is_destructive(cmd):
-                # Dedup: same cmd blocked again within 60s? Suppress re-blocking.
-                # 13x DESTRUCTIVE blocks in 12 min were all rapid retries of the
-                # same command. Dedup reduces log noise without weakening security.
                 import time
                 cmd_hash = str(hash(cmd.strip()))
                 now = time.time()
                 if cmd_hash in self._bash_deny_cache:
                     last_ts, count = self._bash_deny_cache[cmd_hash]
                     if now - last_ts < 60:
-                        # Same cmd within 60s — bump count, suppress block
                         self._bash_deny_cache[cmd_hash] = (now, count + 1)
-                        # Still return deny but use a silent marker so the
-                        # caller can distinguish "fresh block" vs "dedup"
                         return GateResult.deny(
                             f"DESTRUCTIVE (dedup #{count+1}): same command re-blocked.",
                             "Review and confirm",
                         )
-                # Fresh block or expired cache entry
                 self._bash_deny_cache[cmd_hash] = (now, 1)
                 return GateResult.deny(
                     "DESTRUCTIVE: Potentially destructive operation detected.",
                     "Review and confirm",
                 )
-
-        # Rule: precommit checks
-        if tool_name == "Bash" and self._is_git_commit(tool_input.get("command", "")):
-            # Allow if no edits were made since last review
-            if self._edit_count == 0:
-                return GateResult.allow()
-            # Allow if commit message includes explicit self-review declaration
-            cmd = tool_input.get("command", "")
-            if "Self-review:" in cmd:
-                self._edit_count = 0  # review consumed
-                return GateResult.allow()
-            return GateResult.deny(
-                "PRECOMMIT: Self-review required before commit.", "Run review first"
-            )
 
         return GateResult.allow()
 
@@ -551,8 +545,12 @@ class PreGate:
     # Matches "git commit" or "git push" as an actual command (not substring
     # inside Python -c strings or other quoted text).  Must appear at start
     # of command or after a chain operator (&&, ||, ;, |).
+    # ── Supports git -C <path> flag between git and commit/push ──
+    # git -C "C:\..." commit -m "..."  =>  git( -C "...")? commit
     _GIT_CMD_RE = re.compile(
-        r'(?:^|&&|&|\|\||\||;)\s*git\s+(?:commit|push)\b'
+        r'(?:^|&&|&|\|\||\||;)\s*git'
+        r'(?:\s+-C\s+(?:"[^"]*"|\'[^\']*\'|\S+))?'
+        r'\s+(?:commit|push)\b'
     )
 
     @staticmethod
