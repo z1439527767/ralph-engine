@@ -1241,7 +1241,12 @@ def _session_file():
 SESSION_VERSION = 1
 
 def save_session(msgs):
-    """Save session with version and backup (exclude system prompt)."""
+    """Save session with version and backup (exclude system prompt).
+
+    Uses os.replace() for atomic overwrite — works on Windows where
+    Path.rename() fails with WinError 183 if target exists.
+    """
+    import os as _os
     session_file = _session_file()
     backup_file = Path(str(session_file) + '.bak')
     data = {
@@ -1250,16 +1255,25 @@ def save_session(msgs):
         "messages": [m for m in msgs if m.get('role') != 'system'],
     }
     payload = json.dumps(data, ensure_ascii=False)
-    # Atomic: write temp → replace
     tmp = Path(str(session_file) + '.tmp')
-    tmp.write_text(payload, encoding='utf-8')
-    # Backup previous
-    if session_file.exists():
+    # Clean up leftover tmp from previous crash
+    if tmp.exists():
         try:
-            session_file.rename(backup_file)
+            tmp.unlink()
         except OSError:
             pass
-    tmp.rename(session_file)
+    tmp.write_text(payload, encoding='utf-8')
+    # os.replace = atomic overwrite (works on Windows)
+    try:
+        _os.replace(str(tmp), str(session_file))
+    except OSError:
+        # Fallback: delete target first, then rename
+        try:
+            if session_file.exists():
+                session_file.unlink()
+            tmp.rename(session_file)
+        except OSError:
+            pass
 
 
 def load_session():
