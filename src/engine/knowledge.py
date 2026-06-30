@@ -61,7 +61,7 @@ class KnowledgeGraph:
     def save(self):
         self._file().parent.mkdir(parents=True, exist_ok=True)
         self._file().write_text(
-            json.dumps({"nodes": self.nodes, "edges": self.edges, "stats": self.stats}, indent=2)
+            json.dumps({"nodes": self.nodes, "edges": self.edges}, indent=2)
         )
 
     # ═══ Node Management ═══

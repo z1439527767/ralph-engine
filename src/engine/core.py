@@ -1090,17 +1090,21 @@ def _clean_orphaned_tool_calls(messages):
 
     Direction 1: assistant tool_calls without matching tool responses
     Direction 2: tool responses without a preceding tool_calls
+    Direction 3: partial orphans — keep only tool_calls with responses
     """
-    valid_ids = set()
-    for m in messages:
-        if m.get('role') == 'assistant' and 'tool_calls' in m:
-            for tc in m['tool_calls']:
-                if tc.get('id'):
-                    valid_ids.add(tc['id'])
+    # Collect valid tool_call IDs (have matching response)
     responded_ids = set()
     for m in messages:
         if m.get('role') == 'tool' and 'tool_call_id' in m:
             responded_ids.add(m['tool_call_id'])
+
+    valid_ids = set()
+    for m in messages:
+        if m.get('role') == 'assistant' and 'tool_calls' in m:
+            for tc in m['tool_calls']:
+                tid = tc.get('id')
+                if tid and tid in responded_ids:
+                    valid_ids.add(tid)
 
     cleaned = []
     dropped_tc = 0
@@ -1108,12 +1112,23 @@ def _clean_orphaned_tool_calls(messages):
     for m in messages:
         role = m.get('role', '')
         if role == 'assistant' and 'tool_calls' in m:
-            call_ids = {tc.get('id') for tc in m['tool_calls']}
-            if call_ids - responded_ids:
+            # Keep only tool_calls that have matching responses
+            live_calls = [tc for tc in m['tool_calls']
+                         if tc.get('id') in responded_ids]
+            orphaned = len(m['tool_calls']) - len(live_calls)
+            if live_calls:
+                entry = {'role': 'assistant', 'tool_calls': live_calls}
                 if m.get('content'):
-                    cleaned.append({'role': 'assistant', 'content': m['content']})
-                dropped_tc += 1
-                continue
+                    entry['content'] = m['content']
+                cleaned.append(entry)
+                if orphaned > 0:
+                    dropped_tc += orphaned
+            elif m.get('content'):
+                cleaned.append({'role': 'assistant', 'content': m['content']})
+                dropped_tc += len(m['tool_calls'])
+            else:
+                dropped_tc += len(m['tool_calls'])
+            continue
         if role == 'tool':
             if m.get('tool_call_id', '') not in valid_ids:
                 dropped_tool += 1
@@ -1126,8 +1141,7 @@ def _clean_orphaned_tool_calls(messages):
             parts.append(f'{dropped_tc} orphaned tool_calls')
         if dropped_tool:
             parts.append(f'{dropped_tool} orphaned tool response(s)')
-        msg = ', '.join(parts)
-        print(f'  [!] Cleaned: {msg} (interrupted mid-turn)')
+        print(f'  [!] Cleaned: {", ".join(parts)} (interrupted mid-turn)')
     return cleaned
 
 
