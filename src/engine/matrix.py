@@ -804,13 +804,34 @@ class MatrixOrchestrator:
             f"{sum(1 for les in recent if les.get('refine_rounds', 0) > 0)}/10."
         )
 
-    def decompose(self, task: str, storm_outline: dict = None) -> TaskDAG:
+    def decompose(self, task: str, storm_outline: dict = None,
+                  use_cache: bool = True) -> TaskDAG:
         """Decompose a complex task into a DAG of specialist tasks.
 
         If storm_outline is provided, uses its recommended_specialists
         and perspectives to build a more targeted DAG.
+
+        Caches results per (task, files) to avoid re-analyzing same scope.
         """
         self.dag = TaskDAG()
+
+        # ── Cache check ──
+        if use_cache:
+            try:
+                from src.engine.matrix_cache import MatrixCache
+                cache = MatrixCache()
+                cached = cache.get(task)
+                if cached and cached.get("specialists"):
+                    # Rebuild DAG from cache
+                    for spec in cached["specialists"]:
+                        self.dag.add_node(
+                            spec["id"], spec["agent"], spec["task"],
+                            deps=spec.get("deps", []),
+                        )
+                    return self.dag
+            except Exception:
+                pass
+
         task_lower = task.lower()
         needed = []
 
@@ -903,6 +924,20 @@ class MatrixOrchestrator:
                 f"Document the solution for: {task}",
                 deps=all_deps[:-1],  # All except itself
             )
+
+        # ── Cache the decomposition ──
+        if use_cache:
+            try:
+                from src.engine.matrix_cache import MatrixCache
+                cache = MatrixCache()
+                specialists_data = [
+                    {"id": nid, "agent": n["agent"], "task": n["task"],
+                     "deps": n.get("deps", [])}
+                    for nid, n in self.dag.nodes.items()
+                ]
+                cache.set(task, {"specialists": specialists_data})
+            except Exception:
+                pass
 
         return self.dag
 

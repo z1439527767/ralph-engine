@@ -683,6 +683,60 @@ class ThinkEngine:
         return {'status': c.state.value, 'context': c.context_prompt()}
 
 
+class ReActLoop:
+    """Full Think→Act→Observe→Revise cycle.
+
+    Not just hypothesis verification — this is the complete reasoning loop:
+    1. THINK: Formulate hypothesis with concrete prediction
+    2. ACT:   Execute tool to gather evidence
+    3. OBSERVE: Analyze results, confirm or refute
+    4. REVISE: Update understanding, form new hypothesis
+    """
+
+    def __init__(self, execute_fn=None):
+        self.thinker = ThinkEngine()
+        self.execute = execute_fn
+        self.max_cycles = 5
+        self.history: list[dict] = []
+
+    def run(self, problem: str, execute_fn=None) -> dict:
+        """Run full ReAct loop until conclusion or exhaustion."""
+        ef = execute_fn or self.execute
+        if not ef:
+            return {'status': 'error', 'reason': 'no execute function'}
+
+        cycle = self.thinker.start(problem)
+        for _ in range(self.max_cycles):
+            step = self.thinker.step(execute_fn=ef)
+            self.history.append(step)
+            if step['status'] == 'done':
+                return {
+                    'status': 'completed',
+                    'conclusion': step.get('conclusion', ''),
+                    'cycles': len(self.history),
+                    'history': self.history,
+                }
+
+        return {
+            'status': 'exhausted',
+            'cycles': len(self.history),
+            'last_hypothesis': cycle.hypotheses[-1] if cycle and cycle.hypotheses else {},
+            'history': self.history,
+        }
+
+    def react_on_error(self, error_msg: str, tool_name: str,
+                       tool_input: dict) -> dict:
+        """Run ReAct specifically on a tool error.
+
+        THINK: What caused this error?
+        ACT:   Read the file, check syntax
+        OBSERVE: Is the error reproducible?
+        REVISE: What's the actual fix needed?
+        """
+        problem = f"{tool_name} failed: {error_msg[:200]}"
+        return self.run(problem)
+
+
 # ── Hook registration ──
 def _think_on_post_edit(tool_name: str, tool_input: dict, result: str):
     """Post-edit counterfactual safety checklist. Prints visible 3 questions."""
@@ -693,10 +747,8 @@ def _think_on_post_edit(tool_name: str, tool_input: dict, result: str):
     scenario = f"{tool_name} on {fp}: {'replacing' if old else 'writing'}"
     cf = Counterfactual(scenario)
     q = cf.reason(light=True)
-    # Print visible counterfactual
     import sys
     lines = q.strip().split("\n")
-    # Extract just the 3 Qs
     qs = [line.strip() for line in lines if line.strip().startswith("Q")]
     if qs:
         D = _ANSI.DIM
