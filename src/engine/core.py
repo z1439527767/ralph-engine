@@ -1135,14 +1135,39 @@ def _clean_orphaned_tool_calls(messages):
                 continue
         cleaned.append(m)
 
-    if dropped_tc or dropped_tool:
+    # Direction 4: remove non-tool messages injected between tool_calls and their responses.
+    # The API requires: assistant(tool_calls) → tool → tool → ... → assistant/user
+    # Any user/system message in that gap breaks the chain.
+    pending_tc_ids = set()
+    cleaned2 = []
+    dropped_gap = 0
+    for m in cleaned:
+        role = m.get('role', '')
+        if role == 'assistant' and 'tool_calls' in m:
+            pending_tc_ids = {tc['id'] for tc in m['tool_calls'] if tc.get('id')}
+            cleaned2.append(m)
+        elif role == 'tool' and m.get('tool_call_id', '') in pending_tc_ids:
+            pending_tc_ids.discard(m['tool_call_id'])
+            cleaned2.append(m)
+        elif role == 'tool' and pending_tc_ids:
+            cleaned2.append(m)  # tool for a different set, keep it
+        elif role in ('user', 'system') and pending_tc_ids:
+            dropped_gap += 1  # user message in middle of tool_calls→tool chain
+            continue
+        else:
+            pending_tc_ids.clear()
+            cleaned2.append(m)
+
+    if dropped_tc or dropped_tool or dropped_gap:
         parts = []
         if dropped_tc:
             parts.append(f'{dropped_tc} orphaned tool_calls')
         if dropped_tool:
             parts.append(f'{dropped_tool} orphaned tool response(s)')
+        if dropped_gap:
+            parts.append(f'{dropped_gap} gap message(s)')
         print(f'  [!] Cleaned: {", ".join(parts)} (interrupted mid-turn)')
-    return cleaned
+    return cleaned2
 
 
 def call_llm(messages, model=None):
