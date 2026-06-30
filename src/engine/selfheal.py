@@ -28,7 +28,7 @@ from datetime import datetime
 from pathlib import Path
 
 from src.engine.config import STATE_DIR, safe_read_text
-from src.engine.ruff_healer import RuffHealer
+from src.engine.code_repair import CodeRepairer
 
 SPS_DIR = STATE_DIR / "selfheal"
 SPS_DIR.mkdir(exist_ok=True)
@@ -563,7 +563,7 @@ class SelfPreservation:
         self.oracle = ErrorOracle()
         self.degrader = GracefulDegrade(degrade_after=3, promote_after=2)
         self.checkpoint = Checkpoint(interval_calls=10)
-        self.ruff = RuffHealer()
+        self.ruff = CodeRepairer()  # ruff_safe_fix merged into CodeRepairer
 
     def pre_check(self, tool_name: str, tool_input: dict) -> str | None:
         """Run all pre-execution self-preservation checks.

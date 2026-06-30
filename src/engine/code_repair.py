@@ -1817,6 +1817,59 @@ def _on_post_tool(tool_name: str, tool_input: dict, result: str):
         pass  # Auto-repair must never crash the main loop
 
 
+    # ═══ Ruff safe fix (merged from ruff_healer.py) ═══
+
+    RUFF_PATH = "ruff"
+
+    def ruff_safe_fix(self, filepath: str, timeout: int = 30) -> dict:
+        """Run ruff check --fix --safe as fast first-line repair.
+
+        Ruff fixes are sub-second, semantics-preserving:
+        - Remove unused imports (F401)
+        - Convert tabs to spaces (W191)
+        - Sort imports (I001)
+        - Remove unnecessary parens (UP034)
+
+        Returns {success, fixed, remaining, output}.
+        """
+        import subprocess as _sp
+        result = {"success": False, "fixed": 0, "remaining": [], "output": ""}
+        fp = Path(filepath)
+        if not fp.exists():
+            result["output"] = f"File not found: {filepath}"
+            return result
+        try:
+            r = _sp.run(
+                [self.RUFF_PATH, "check", "--fix", "--safe", str(fp)],
+                capture_output=True, text=True, encoding="utf-8",
+                errors="replace", timeout=timeout,
+            )
+            result["output"] = (r.stdout or "") + "\n" + (r.stderr or "")
+            result["fixed"] = (r.stdout or "").count(" FIXED ")
+            result["success"] = True
+        except _sp.TimeoutExpired:
+            result["output"] = f"ruff timed out after {timeout}s"
+            return result
+        except FileNotFoundError:
+            result["output"] = "ruff not installed (pip install ruff)"
+            return result
+        except Exception as e:
+            result["output"] = f"ruff error: {e}"
+            return result
+        # Check remaining
+        try:
+            r2 = _sp.run(
+                [self.RUFF_PATH, "check", str(fp)],
+                capture_output=True, text=True, encoding="utf-8",
+                errors="replace", timeout=timeout,
+            )
+            if r2.stdout:
+                result["remaining"] = r2.stdout.strip().splitlines()[:20]
+        except Exception:
+            pass
+        return result
+
+
 RALPH_HOOKS = {
     "on_init": (41, _on_init),
     "on_post_tool": (80, _on_post_tool),

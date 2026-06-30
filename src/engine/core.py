@@ -1224,19 +1224,61 @@ def call_llm(messages, model=None):
 def _session_file():
     return STATE_DIR / 'session.json'
 
+SESSION_VERSION = 1
+
 def save_session(msgs):
-    """Save session (exclude system prompt)."""
-    _session_file().write_text(
-        json.dumps([m for m in msgs if m['role'] != 'system'],
-                   ensure_ascii=False),
-        encoding='utf-8')
+    """Save session with version and backup (exclude system prompt)."""
+    session_file = _session_file()
+    backup_file = Path(str(session_file) + '.bak')
+    data = {
+        "version": SESSION_VERSION,
+        "saved_at": datetime.now().isoformat(),
+        "messages": [m for m in msgs if m.get('role') != 'system'],
+    }
+    payload = json.dumps(data, ensure_ascii=False)
+    # Atomic: write temp → replace
+    tmp = Path(str(session_file) + '.tmp')
+    tmp.write_text(payload, encoding='utf-8')
+    # Backup previous
+    if session_file.exists():
+        try:
+            session_file.rename(backup_file)
+        except OSError:
+            pass
+    tmp.rename(session_file)
+
 
 def load_session():
-    """Load previous session."""
+    """Load previous session with corruption recovery."""
     f = _session_file()
-    if f.exists():
-        return json.loads(safe_read_text(f))
-    return []
+    if not f.exists():
+        return []
+    try:
+        raw = safe_read_text(f)
+        if not raw or not raw.strip():
+            return []
+        data = json.loads(raw)
+        # Version migration: v0 had no version field (bare list)
+        if isinstance(data, list):
+            return data  # v0 format
+        return data.get("messages", [])
+    except (json.JSONDecodeError, KeyError, ValueError):
+        # Corrupted — try backup
+        backup = Path(str(f) + '.bak')
+        if backup.exists():
+            try:
+                data = json.loads(safe_read_text(backup))
+                if isinstance(data, list):
+                    return data
+                return data.get("messages", [])
+            except Exception:
+                pass
+        # Both failed — start fresh
+        try:
+            f.unlink()
+        except OSError:
+            pass
+        return []
 
 
 # ═══════════════════════════════════════════════════════════════════
