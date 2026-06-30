@@ -115,8 +115,11 @@ class HookRegistry:
 
     def discover(self, src_dir: Path):
         """Scan src/**/*.py for modules with RALPH_HOOKS and register them.
-        Hot-reloads already-imported modules so source fixes take effect
-        without a process restart."""
+
+        Idempotent — calling twice won't duplicate hooks. Each module is
+        registered once per session; re-discover clears old registrations
+        from the same module before adding new ones.
+        """
         import sys as _sys
 
         # ── Purge stale bytecode before importing anything ──
@@ -127,14 +130,6 @@ class HookRegistry:
                 continue
             rel = py_file.relative_to(src_dir.parent)
             mod_dotted = str(rel.with_suffix("")).replace("\\", ".").replace("/", ".")
-            # Hot-reload: force-reload already-cached modules so
-            # source fixes (e.g. Introspector.log) take effect
-            # without a process restart.
-            if mod_dotted in _sys.modules:
-                try:
-                    importlib.reload(_sys.modules[mod_dotted])
-                except Exception:
-                    pass
             try:
                 mod = importlib.import_module(mod_dotted)
             except Exception:
@@ -142,10 +137,14 @@ class HookRegistry:
             hooks = getattr(mod, "RALPH_HOOKS", None)
             if not hooks or not isinstance(hooks, dict):
                 continue
+            # ── Remove old registrations from this module (idempotent) ──
+            for name in self.HOOK_NAMES:
+                self._hooks[name] = [
+                    (p, f, m) for p, f, m in self._hooks[name]
+                    if m != mod_dotted
+                ]
             self._modules[mod_dotted] = str(py_file)
             # ── Self-healing monkey-patches ──
-            # Stale bytecode can cause Introspector to lack .log().
-            # Patch it at discover-time so the running process recovers.
             _patch_introspector_log(mod)
             for hook_name, handler in hooks.items():
                 if hook_name not in self.HOOK_NAMES:
