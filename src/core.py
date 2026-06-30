@@ -8,16 +8,26 @@ Architecture:
   Brain: emotion detect, interoception, ErrorDB, intuition
   Evolve: self-healing, pattern detection, auto-rules
 """
-import json, urllib.request, sys, os, time, re, subprocess, glob as globmod, queue, threading
-from pathlib import Path
-from datetime import datetime
+import glob as globmod
 
 # Force UTF-8 I/O to prevent cp1252 encoding errors on Windows.
 # detach() disconnects old wrapper; TextIOWrapper re-wraps with utf-8.
 # ALL THREE streams (stdout, stdin, stderr) must be rewrapped — stderr
 # is used by traceback.print_exc() and can crash on CJK paths/payloads.
 import io as _io
+import json
+import os
 import os as _os
+import queue
+import re
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+from datetime import datetime
+from pathlib import Path
+
 _os.environ.setdefault('PYTHONIOENCODING', 'utf-8')
 _os.environ.setdefault('PYTHONUTF8', '1')
 for _stream_name in ('stdout', 'stdin', 'stderr'):
@@ -30,93 +40,94 @@ for _stream_name in ('stdout', 'stdin', 'stderr'):
         pass
 
 # ═══ Config ═══
-from src.config import (
-    API_KEY, API_BASE, MODEL, FAST_MODEL, MAX_TOKENS, TEMPERATURE,
-    SYSTEM_PROMPT, STATE_DIR, HOME, PROJECT_ROOT, safe_read_text
-)
-
-# ═══ Tool schemas ═══
-from src.tools.registry import TOOL_SCHEMAS
-
-# ═══ Brain ═══
-from src.brain import detect_emotion, Interoception, ErrorDB, Intuition
-
-# ═══ Language ═══
-from src.lang import detect, response_language, LANG_PROMPTS
+from src.adversarial_evolve import AdversarialAgent
+from src.audit import log_error as audit_log_error
 
 # ═══ Audit ═══
-from src.audit import log_tool_call, log_llm_exchange, log_error as audit_log_error, log_file_change
+from src.audit import log_file_change, log_tool_call
+from src.auto_learner import AutoLearner
+from src.autonomy import AnomalyDetector, HebbianRouter, PriorityQueue, SelfGovernor
+
+# ═══ Knowledge absorption & Motivation ═══
+from src.black_hole import absorb as bh_absorb
+from src.black_hole import recall as bh_recall
+
+# ═══ Brain ═══
+from src.brain import ErrorDB, Interoception, Intuition
+from src.code_repair import CodeRepairer
+from src.codex_engraver import CodexEngraver
+from src.competitive_evolution import CompetitionEngine
+from src.config import MAX_TOKENS, STATE_DIR, SYSTEM_PROMPT, TEMPERATURE, safe_read_text
+
+# ═══ Memory & Autonomy & Efficiency ═══
+from src.consolidator import MemoryConsolidator
+from src.context_preserver import ContextPreserver
+from src.correction import CorrectionLearner
+from src.distillation import DistillationPipeline
+from src.efficiency import ContextCache, ContextOptimizer, CostOptimizer, TokenBudget
+from src.enforce.compliance import ComplianceTracker
+
+# ═══ Enforcement ═══
+from src.enforce.gates import PostGate, PreGate
+from src.enforce.scorer import RiskScorer
+from src.enforce.verify import AutoVerify
 
 # ═══ Self-evolution ═══
-from src.evolve import SelfHealer, SelfEvolution, SelfModify, ModelRouter, SkillCrystallizer
+from src.evolve import ModelRouter, SelfEvolution, SelfHealer, SelfModify, SkillCrystallizer
+
+# ═══ Friction & Defense ═══
+from src.friction import (
+    Blackboard,
+    FailurePredictor,
+    FrictionDetector,
+    ImmuneSystem,
+    PreCommitPipeline,
+    SalienceGate,
+)
+from src.gap_analyzer import GapAnalyzer
+
+# ═══ Heal validation & Gap analysis ═══
+from src.heal_validator import HealValidator
 
 # ═══ Heartbeat ═══
 from src.heartbeat import HeartbeatScheduler
 
+# ═══ Hook registry (auto-discovery for all modules) ═══
+from src.hooks import HookRegistry
+from src.kg_alert import AlertManager
+
 # ═══ Knowledge Graph ═══
 from src.knowledge import KnowledgeGraph
 
-# ═══ Self-Test ═══
-from src.selftest import TestRunner
-
-# ═══ Friction & Defense ═══
-from src.friction import (
-    FrictionDetector, SalienceGate, ImmuneSystem,
-    FailurePredictor, PreCommitPipeline, Blackboard
-)
-
-# ═══ Memory & Autonomy & Efficiency ═══
-from src.consolidator import MemoryConsolidator
-from src.autonomy import PriorityQueue, HebbianRouter, AnomalyDetector, SelfGovernor
-from src.efficiency import TokenBudget, ContextCache, ContextOptimizer, CostOptimizer
+# ═══ Language ═══
+from src.lang import LANG_PROMPTS, detect
 from src.lsp import SymbolIndex
-
-# ═══ Enforcement ═══
-from src.enforce.gates import PreGate, PostGate, GateResult
-from src.enforce.verify import AutoVerify
-from src.enforce.compliance import ComplianceTracker
-from src.enforce.scorer import RiskScorer
-
-# ═══ Heal validation & Gap analysis ═══
-from src.heal_validator import HealValidator
-from src.gap_analyzer import GapAnalyzer
-
-# ═══ Progress tracking & Evolution ═══
-from src.progress_tracker import ProgressTracker
-from src.adversarial_evolve import AdversarialAgent
-from src.competitive_evolution import CompetitionEngine
-
-# ═══ Knowledge absorption & Motivation ═══
-from src.black_hole import absorb as bh_absorb, recall as bh_recall, inject as bh_inject
-from src.motivation import MotivationEngine
-from src.correction import CorrectionLearner
-from src.context_preserver import ContextPreserver
 
 # ═══ Meta coordination ═══
 from src.meta_inspect import AutoCoordinator
-from src.kg_alert import AlertManager
+from src.motivation import MotivationEngine
 
 # ═══ Personal KB, Auto-Learner, Distillation, Codex Engraver ═══
 from src.personal_kb import PersonalKB
-from src.auto_learner import AutoLearner
-from src.distillation import DistillationPipeline
-from src.codex_engraver import CodexEngraver
-from src.code_repair import CodeRepairer
 
-# ═══ Web tools ═══
-from src.tools.web import web_search, web_fetch
-
-# ═══ Tool modules (replacing inline subprocess calls) ═══
-from src.tools.git import git_status, git_diff, git_log
-from src.tools.parallel import multi_read, batch_grep
-from src.tools.exec import run_pytest as _run_pytest, check_syntax as _check_syntax_file
-
-# ═══ Hook registry (auto-discovery for all modules) ═══
-from src.hooks import HookRegistry
+# ═══ Progress tracking & Evolution ═══
+from src.progress_tracker import ProgressTracker
 
 # ═══ Active intelligence — ErrorOracle pre-flight ═══
 from src.selfheal import ErrorOracle
 
+# ═══ Self-Test ═══
+from src.selftest import TestRunner
+
+# ═══ Tool modules (replacing inline subprocess calls) ═══
+from src.tools.git import git_diff, git_log, git_status
+from src.tools.parallel import batch_grep, multi_read
+
+# ═══ Tool schemas ═══
+from src.tools.registry import TOOL_SCHEMAS
+
+# ═══ Web tools ═══
+from src.tools.web import web_fetch, web_search
 
 # ═══════════════════════════════════════════════════════════════════
 # Tool Execution
@@ -176,7 +187,7 @@ def _execute_tool_inner(tool_name: str, tool_input: dict) -> str:
                 except Exception as e:
                     return f"ERROR: Cannot read '{fp}': {e}"
             if old not in content:
-                return f"ERROR: old_string not found"
+                return "ERROR: old_string not found"
             Path(fp).write_text(content.replace(old, new, 1), encoding='utf-8')
             return f"Edited: {fp}"
 
@@ -452,6 +463,13 @@ def _execute_tool_inner(tool_name: str, tool_input: dict) -> str:
                 results.append(f"## Python (ruff)\n{r.stdout[:4000]}")
             elif r.stderr:
                 results.append(f"ruff error: {(r.stderr or '')[:200]}")
+            # Python: mypy type checking
+            r_mypy = subprocess.run(['mypy', root, '--ignore-missing-imports', '--no-error-summary'], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=90)
+            if r_mypy.stdout:
+                results.append(f"## Python (mypy — type check)\n{r_mypy.stdout[:4000]}")
+            elif r_mypy.stderr:
+                # mypy outputs errors to stdout; stderr = crash
+                results.append(f"mypy error: {(r_mypy.stderr or '')[:200]}")
             # PowerShell: PSScriptAnalyzer (if available)
             r2 = subprocess.run(['pwsh', '-NoProfile', '-Command', f"if (Get-Command Invoke-ScriptAnalyzer -ErrorAction SilentlyContinue) {{ Invoke-ScriptAnalyzer -Path '{root}' | ConvertTo-Json }}"], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=30)
             if r2.stdout and r2.stdout.strip():
@@ -460,7 +478,7 @@ def _execute_tool_inner(tool_name: str, tool_input: dict) -> str:
             r3 = subprocess.run(['npx', 'eslint', root, '--format', 'compact', '--no-error-on-unmatched-pattern'], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60, shell=True)
             if r3.stdout and 'No files matching' not in r3.stdout:
                 results.append(f"## JavaScript/TypeScript\n{r3.stdout[:2000]}")
-            return '\n\n'.join(results) if results else "No linters found. Install: ruff (Python), PSScriptAnalyzer (PowerShell), eslint (JS/TS)"
+            return '\n\n'.join(results) if results else "No linters found. Install: ruff + mypy (Python), PSScriptAnalyzer (PowerShell), eslint (JS/TS)"
 
         elif tool_name == 'ProjectAudit':
             root = tool_input.get('path', '.')
@@ -484,6 +502,19 @@ def _execute_tool_inner(tool_name: str, tool_input: dict) -> str:
                     pass
             if not secrets_found:
                 lines.append("  ✅ No secrets detected")
+            # Python: bandit security scanner
+            try:
+                r_bandit = subprocess.run(['bandit', '-r', str(root), '-f', 'txt', '-q'], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=90)
+                if r_bandit.stdout and 'No issues identified' not in r_bandit.stdout:
+                    lines.append(f"\n## Bandit (Python security scanner)\n{r_bandit.stdout[:3000]}")
+                elif 'No issues identified' in r_bandit.stdout:
+                    lines.append("\n## Bandit\n  ✅ No security issues found")
+                elif r_bandit.stderr:
+                    lines.append(f"\n## Bandit\n  (failed: {(r_bandit.stderr or '')[:200]})")
+            except FileNotFoundError:
+                lines.append("\n## Bandit\n  bandit not installed (pip install bandit)")
+            except Exception as e_bandit:
+                lines.append(f"\n## Bandit\n  (error: {str(e_bandit)[:200]})")
             # pip audit if available
             r = subprocess.run(['pip', 'audit', '--format', 'columns'], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60)
             if r.stdout:
@@ -708,6 +739,23 @@ class Ralph:
         self.anomaly_detector = AnomalyDetector()
         self.governor = SelfGovernor()
         self.token_budget = TokenBudget()
+
+        # Autonomous loop daemon (runs background evolution during idle)
+        from src.autonomy import AutonomousLoop
+        self._autoloop = AutonomousLoop(
+            task_queue=self.task_queue,
+            healer=self.healer,
+            error_db=self.error_db,
+            knowledge_graph=self.kg,
+            executor_fn=execute_tool,
+        )
+
+        # Idle explorer initialization (lazy, fires on first use)
+        try:
+            from src.idle_explorer import get_explorer
+            get_explorer()  # touch init
+        except Exception:
+            pass
         self.context_cache = ContextCache()
         self.context_optimizer = ContextOptimizer()
         self.cost_optimizer = CostOptimizer()
@@ -906,6 +954,7 @@ class Ralph:
             self.messages.append(msg)
 
             # ═══ Execute each tool call ═══
+            self._tool_chain = []  # accumulate (tool_name, success) for hebbian feedback
             for tc in final['tool_calls']:
                 tn = tc['function']['name']
                 try:
@@ -1129,6 +1178,9 @@ class Ralph:
                 except Exception:
                     pass
 
+                # ── Hebbian tool-chain tracking ──
+                self._tool_chain.append((tn, not result.startswith('ERROR:')))
+
                 # ── Record for evolution ──
                 if result.startswith('ERROR:'):
                     self.evolution.record('error', tn, result[:300])
@@ -1214,6 +1266,21 @@ class Ralph:
 
             # Save session after each turn
             save_session(self.messages)
+
+            # ── HebbianRouter: reinforce / weaken tool chains ──
+            if hasattr(self, '_tool_chain') and len(self._tool_chain) >= 2:
+                for i in range(len(self._tool_chain) - 1):
+                    from_tool, from_ok = self._tool_chain[i]
+                    to_tool, to_ok = self._tool_chain[i + 1]
+                    if from_ok and to_ok:
+                        self.hebbian.strengthen(from_tool, to_tool)
+                    else:
+                        self.hebbian.weaken(from_tool, to_tool)
+                # Also run AutonomousLoop daemon step (idle time exploitation)
+                try:
+                    self._autoloop.step()
+                except Exception:
+                    pass
 
             # Evolution analysis every 5 turns
             if self.turn_count % 5 == 0:
@@ -1388,6 +1455,7 @@ class Ralph:
             print("  /cache      — context cache stats")
             print("  /budget     — token budget status")
             print("  /govern     — self-governance status")
+            print("  /autoloop   — autonomous daemon stats")
             print("  /reset      — reset session")
             print("  /quit       — exit")
 
@@ -1471,7 +1539,7 @@ class Ralph:
             print(f"  Density: {stats['density']}")
             hubs = self.kg.most_connected(top_n=5)
             if hubs:
-                print(f"  Top hubs:")
+                print("  Top hubs:")
                 for h in hubs:
                     n = h['node']
                     print(f"    {n['label'][:50]} ({n['type']}, {h['connections']} links)")
@@ -1494,7 +1562,7 @@ class Ralph:
                     key=lambda e: e.get("updated", ""), reverse=True
                 )[:5]
                 if recent:
-                    print(f"  Recent entries:")
+                    print("  Recent entries:")
                     for e in recent:
                         src_icon = "✓" if e.get("verification_status") == "verified" else "?"
                         print(f"    {src_icon} [{e.get('source','?')}] {e.get('topic','?')[:70]}")
@@ -1516,9 +1584,9 @@ class Ralph:
             for i, step in enumerate(plan.steps, 1):
                 print(f"    {i}. [{step.get('action','?')}] {step.get('description','')[:100]}")
             if plan.confidence >= 0.5:
-                print(f"\n  Apply repair? Use /repair-execute to run the plan.")
+                print("\n  Apply repair? Use /repair-execute to run the plan.")
             else:
-                print(f"\n  Low confidence — consider manual review.")
+                print("\n  Low confidence — consider manual review.")
 
         elif c == '/repair-execute':
             # Execute the last diagnosed repair plan
@@ -1530,9 +1598,9 @@ class Ralph:
             print("  Running smoke tests...")
             smoke_ok = self.tester.run_smoke()
             if smoke_ok:
-                print(f"  ✅ Smoke tests passed")
+                print("  ✅ Smoke tests passed")
             else:
-                print(f"  ❌ Smoke tests FAILED")
+                print("  ❌ Smoke tests FAILED")
             last = self.tester.get_last_results()
             if last.get('last'):
                 l = last['last']
@@ -1546,6 +1614,21 @@ class Ralph:
                 for r in rules[:10]:
                     print(f"    [{r.get('severity','?')}] {r.get('trigger','')[:80]}")
                     print(f"      → {r.get('action','')[:80]}")
+                # ── Immediate layered embedding (not just on session_end) ──
+                layered = getattr(self, 'codex_layered', None)
+                if layered:
+                    embedded_count = 0
+                    for rule in rules:
+                        eid = layered.embed(rule)
+                        if eid:
+                            embedded_count += 1
+                    if embedded_count:
+                        print(f"  Embedded {embedded_count}/{len(rules)} rules into layered tiers")
+                    # Sync to KG immediately
+                    try:
+                        layered.sync_to_kg()
+                    except Exception:
+                        pass
             else:
                 print("  No new patterns found (files unchanged).")
             stats = self.codex_engraver.stats()
@@ -1556,14 +1639,14 @@ class Ralph:
         elif c == '/friction':
             recurring = self.friction.get_recurring(2)
             if recurring:
-                print(f"  Recurring friction signals:")
+                print("  Recurring friction signals:")
                 for r in recurring:
                     print(f"    {r['signal']}: {r['count']}x")
             else:
-                print(f"  No recurring friction patterns.")
+                print("  No recurring friction patterns.")
             recent = self.friction.recent_frictions[-3:]
             if recent:
-                print(f"  Recent friction scores:")
+                print("  Recent friction scores:")
                 for r in recent:
                     print(f"    {r['verdict']} ({r['friction_score']:.2f})")
 
@@ -1584,7 +1667,7 @@ class Ralph:
 
         elif c == '/memory':
             s = self.consolidator.stats
-            print(f"  Memory layers:")
+            print("  Memory layers:")
             for layer, ldata in s.items():
                 print(f"    {layer}: {ldata['entries']} entries "
                       f"(retention: {ldata['retention_days']}d)")
@@ -1604,7 +1687,7 @@ class Ralph:
                 print(f"  Broken links: {s['broken_links']}")
                 hubs = self.symbols.most_referenced(5)
                 if hubs:
-                    print(f"  Top hubs:")
+                    print("  Top hubs:")
                     for h in hubs:
                         print(f"    {h['name']}: {h['ref_count']} refs")
 
@@ -1628,6 +1711,18 @@ class Ralph:
             self.pregate.reset()
             self.turn_count = 0
             print("  Session reset.")
+
+        elif c == '/autoloop':
+            s = self._autoloop.stats
+            print(f"  AutonomousLoop daemon:")
+            print(f"    Running: {s['running']}")
+            print(f"    Total steps: {s['total_steps']}")
+            print(f"    Auto-heals: {s['auto_heals']}")
+            print(f"    Strategy shifts: {s['strategy_shifts']}")
+            print(f"    Heal rate: {s['heal_rate']:.2%}")
+            print(f"    Shift rate: {s['shift_rate']:.2%}")
+            print(f"    Current: {s['current_task']}")
+            print(f"    Queue: {s['queue']} tasks")
 
         elif c == '/quit':
             print("Goodbye.")

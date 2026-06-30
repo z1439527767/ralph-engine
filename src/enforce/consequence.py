@@ -6,10 +6,11 @@ This module records what happened, why, and what happened next —
 turning enforcement from an invisible wall into a visible feedback loop.
 """
 import json
-from pathlib import Path
-from datetime import datetime, timedelta
 from collections import Counter
-from src.config import safe_read_text, STATE_DIR
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from src.config import STATE_DIR, safe_read_text
 
 _CONS_DIR = STATE_DIR / "enforce_consequences"
 _CONS_DIR.mkdir(parents=True, exist_ok=True)
@@ -76,7 +77,7 @@ def report(hours: float = 24.0) -> str:
         f"  By gate: {dict(gate_counter.most_common(8))}",
         f"  By tool: {dict(tool_counter.most_common(5))}",
         f"  Blocked: {len(blocked)} | Warned: {len(warned)}",
-        f"  Recent (last 5):",
+        "  Recent (last 5):",
     ]
     for e in entries[-5:]:
         lines.append(

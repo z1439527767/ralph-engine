@@ -17,10 +17,13 @@ Next-session system prompt automatically includes these rules.
 Integration: RALPH_HOOKS → on_session_end (55)
 Command: /engrave
 """
-import json, re, hashlib
-from pathlib import Path
+import hashlib
+import json
+import re
 from datetime import datetime
-from src.config import STATE_DIR, PROJECT_ROOT, safe_read_text
+from pathlib import Path
+
+from src.config import PROJECT_ROOT, STATE_DIR, safe_read_text
 
 ENGRAVE_DIR = STATE_DIR / "codex_engraver"
 ENGRAVE_DIR.mkdir(exist_ok=True)

@@ -9,11 +9,13 @@ When no user input for N seconds, Ralph explores the codebase:
 
 Runs as low-priority background thread. Never blocks main loop.
 """
-import json, re, subprocess, sys, threading, time
-from pathlib import Path
+import json
+import re
 from datetime import datetime
-from src.config import STATE_DIR, PROJECT_ROOT
-from src.db import get_db, log_event
+from pathlib import Path
+
+from src.config import PROJECT_ROOT, STATE_DIR
+from src.db import log_event
 
 IDLE_DIR = STATE_DIR / "idle"
 IDLE_DIR.mkdir(exist_ok=True)
@@ -108,7 +110,7 @@ class IdleExplorer:
                     from src.codegraph import get_graph
                     g = get_graph()
                     g.build(force=True)
-                    from src.db import save_graph_nodes, save_graph_edges
+                    from src.db import save_graph_edges, save_graph_nodes
                     save_graph_nodes(g.nodes)
                     save_graph_edges(g.edges)
                     log_event("idle_rebuild", f"Codegraph rebuilt: {g.stats['nodes']} nodes")

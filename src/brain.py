@@ -6,14 +6,15 @@ intrinsic motivation (curiosity, competence, autonomy, relatedness, purpose).
 NOT prompts. CODE that runs alongside the engine.
 """
 
+import hashlib
 import json
 import re
-import hashlib
-from pathlib import Path
-from datetime import datetime
+import time
 from collections import Counter, defaultdict
+from datetime import datetime
+from pathlib import Path
 
-from src.config import STATE_DIR
+from src.config import STATE_DIR, safe_read_text
 
 # ═══ Emotion Patterns ═══
 # Grouped by language so \b (word boundary) is used only for ASCII patterns.
@@ -3743,3 +3744,1132 @@ class Intuition:
                 outcomes = Counter(outcomes)
             return outcomes.most_common(1)[0][0]
         return ""
+
+
+# ═══ Concept Matrix — 矩阵思维引擎 ═══
+# Multi-axis simultaneous evaluation. Replaces linear either/or with
+# matrix-based reasoning. Memory compounds — axes evolve over time.
+
+CONCEPT_MATRIX_DIR = STATE_DIR / "concept_matrix"
+CONCEPT_MATRIX_DIR.mkdir(parents=True, exist_ok=True)
+
+# ── Default evaluation axes ──
+# Each axis has: weight, description, polarity (+1 = higher is better)
+DEFAULT_AXES = {
+    "safety": {
+        "weight": 0.25,
+        "description": "Risk of breakage, regression, security exposure",
+        "polarity": -1,  # high safety score = high risk = negative
+        "category": "risk",
+        "evolved": False,
+    },
+    "impact": {
+        "weight": 0.20,
+        "description": "Magnitude of change — how much this matters",
+        "polarity": +1,
+        "category": "value",
+        "evolved": False,
+    },
+    "urgency": {
+        "weight": 0.15,
+        "description": "Time pressure — how soon must this happen",
+        "polarity": +1,
+        "category": "context",
+        "evolved": False,
+    },
+    "complexity": {
+        "weight": 0.15,
+        "description": "Implementation difficulty — cognitive load, steps, deps",
+        "polarity": -1,
+        "category": "risk",
+        "evolved": False,
+    },
+    "novelty": {
+        "weight": 0.10,
+        "description": "Unfamiliarity — how unknown the domain/solution is",
+        "polarity": -1,
+        "category": "risk",
+        "evolved": False,
+    },
+    "maintainability": {
+        "weight": 0.10,
+        "description": "Long-term code health — clean, tested, documented",
+        "polarity": +1,
+        "category": "value",
+        "evolved": False,
+    },
+    "dependency_fanout": {
+        "weight": 0.05,
+        "description": "How many other modules/files this touches",
+        "polarity": -1,
+        "category": "risk",
+        "evolved": False,
+    },
+}
+
+
+class ConceptMatrix:
+    """Matrix thinking engine — 矩阵思维引擎.
+
+    Every evaluation is scored across all axes simultaneously.
+    The cross-product of axis scores reveals non-obvious tradeoffs,
+    synergies, and blind spots that linear thinking would miss.
+
+    Memory accumulates over time:
+      - Axis weights self-adjust based on predictive accuracy
+      - New axes emerge when variance is unexplained
+      - Cross-axis correlations are tracked for insight generation
+
+    Usage:
+        cm = ConceptMatrix()
+        scores = cm.evaluate("Should I refactor core.py?")
+        cm.learn(scores, decision="refactored", outcome_success=True)
+        insights = cm.generate_insights()
+    """
+
+    # ── Evolvable hyperparameters — tuned from real usage data ──
+    # evolve_axes() thresholds
+    MIN_EVALS_FOR_EVOLUTION: int = 10       # minimum evaluations before evolution triggers
+    MIN_SAMPLES_PER_CLASS: int = 3          # minimum good/bad samples to compare
+    AXIS_DISCRIMINATION_THRESHOLD: float = 0.20  # mean diff between good/bad to boost axis
+    WEIGHT_BOOST_STEP: float = 0.01         # increment per discriminating axis
+    MAX_WEIGHT_AFTER_BOOST: float = 0.40    # cap on single-axis weight after boost
+
+    # New axis discovery thresholds
+    WORD_FREQ_THRESHOLD: int = 3            # min occurrences in bad outcomes to trigger new axis
+    WORD_RARITY_MAX_GOOD: int = 1           # max occurrences in good outcomes (to be "bad-only")
+    MIN_WORD_LENGTH: int = 4                # minimum word length for candidate
+    NEW_AXIS_WEIGHT: float = 0.08           # initial weight for discovered axes
+    MAX_AXES: int = 15                      # hard cap on total axes; oldest evolved axes pruned
+
+    # learn() evolutionary trigger
+    EVOLVE_TRIGGER_INTERVAL: int = 10       # trigger evolve_axes every N evaluations
+    LEARN_BOOST_AMOUNT: float = 0.02        # weight boost for false-positive/negative correction
+    MAX_WEIGHT_SINGLE_AXIS: float = 0.50    # hard cap in _boost_axes before normalization
+
+    def __init__(self):
+        self._axes_file = CONCEPT_MATRIX_DIR / "axes.json"
+        self._evals_file = CONCEPT_MATRIX_DIR / "evaluations.jsonl"
+        self._cross_file = CONCEPT_MATRIX_DIR / "cross_patterns.json"
+
+        # ── Axes: name → {weight, description, polarity, category, evolved, generation}
+        self.axes: dict[str, dict] = {}
+        self._load_axes()
+
+        # ── Evaluation memory ──
+        self._evaluations: list[dict] = []
+
+        # ── Cross-axis correlation memory ──
+        # (axis_i, axis_j) → {pearson_r, sample_count, last_updated}
+        self._cross_patterns: dict[tuple, dict] = {}
+        self._load_cross_patterns()
+
+        # ── Session counters ──
+        self._session_evals: int = 0
+        self._axis_evolution_generation: int = 0
+
+        # ── Insight cache ──
+        self._cached_insights: list[str] = []
+        self._last_insight_turn: int = 0
+
+    # ═══ Persistence ═══
+
+    def _load_axes(self):
+        if self._axes_file.exists():
+            try:
+                loaded = json.loads(safe_read_text(self._axes_file) or "{}")
+                self.axes = loaded
+                self._axis_evolution_generation = max(
+                    (a.get("generation", 0) for a in self.axes.values()),
+                    default=0,
+                )
+                return
+            except Exception:
+                pass
+        # Initialize with defaults
+        self.axes = {
+            k: dict(v) for k, v in DEFAULT_AXES.items()
+        }
+        for name in self.axes:
+            self.axes[name]["generation"] = 0
+        self._save_axes()
+
+    def _save_axes(self):
+        try:
+            self._axes_file.write_text(
+                json.dumps(self.axes, indent=2, default=str),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+
+    def _load_cross_patterns(self):
+        if self._cross_file.exists():
+            try:
+                raw = json.loads(safe_read_text(self._cross_file) or "{}")
+                # JSON keys are strings; convert back to tuples
+                self._cross_patterns = {
+                    tuple(k.split("::")): v for k, v in raw.items()
+                }
+            except Exception:
+                pass
+
+    def _save_cross_patterns(self):
+        try:
+            serializable = {
+                "::".join(k): v for k, v in self._cross_patterns.items()
+            }
+            self._cross_file.write_text(
+                json.dumps(serializable, indent=2, default=str),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+
+    def _append_evaluation(self, eval_record: dict):
+        """Persist one evaluation to the JSONL log."""
+        self._evaluations.append(eval_record)
+        try:
+            with open(self._evals_file, "a", encoding="utf-8") as f:
+                f.write(json.dumps(eval_record, default=str) + "\n")
+        except Exception:
+            pass
+
+    # ═══ Core: Multi-Axis Evaluation ═══
+
+    def evaluate(
+        self,
+        problem: str,
+        candidates: list[str] = None,
+        context: dict = None,
+    ) -> dict:
+        """Score a problem/decision across all axes simultaneously.
+
+        Args:
+            problem: Description of the problem or decision
+            candidates: Optional list of candidate actions
+            context: Optional dict with extra info (files touched, error counts, etc.)
+
+        Returns:
+            {
+                "problem_hash": str,
+                "axes": {axis_name: score (0.0-1.0)},
+                "weighted_score": float,
+                "recommendation": "proceed" | "caution" | "block",
+                "top_concern": str,
+                "top_advantage": str,
+                "candidates": {candidate: {axis: score}} or None,
+            }
+        """
+        problem_hash = hashlib.md5(problem.encode()).hexdigest()[:12]
+        context = context or {}
+
+        # ── Score each axis heuristically ──
+        axis_scores: dict[str, float] = {}
+        problem_lower = problem.lower()
+
+        for name, axis in self.axes.items():
+            score = self._score_axis(name, axis, problem_lower, context)
+            axis_scores[name] = score
+
+        # ── Weighted aggregate score ──
+        total_weight = sum(a["weight"] for a in self.axes.values())
+        if total_weight == 0:
+            total_weight = 1.0
+
+        weighted = 0.0
+        for name, score in axis_scores.items():
+            w = self.axes[name]["weight"]
+            pol = self.axes[name]["polarity"]
+            weighted += score * w * pol / total_weight
+
+        # Normalize weighted to [0, 1] range (from roughly [-1, 1] raw)
+        weighted_norm = (weighted + 1.0) / 2.0
+        weighted_norm = max(0.0, min(1.0, weighted_norm))
+
+        # ── Recommendation ──
+        if weighted_norm < 0.35:
+            recommendation = "block"
+        elif weighted_norm < 0.60:
+            recommendation = "caution"
+        else:
+            recommendation = "proceed"
+
+        # ── Top concern / advantage ──
+        negative_axes = [
+            (n, s) for n, s in axis_scores.items()
+            if self.axes[n]["polarity"] == -1 and s > 0.6
+        ]
+        positive_axes = [
+            (n, s) for n, s in axis_scores.items()
+            if self.axes[n]["polarity"] == +1 and s > 0.6
+        ]
+        negative_axes.sort(key=lambda x: -x[1])
+        positive_axes.sort(key=lambda x: -x[1])
+
+        top_concern = negative_axes[0][0] if negative_axes else "none"
+        top_advantage = positive_axes[0][0] if positive_axes else "none"
+
+        # ── Candidate scoring (if multiple options) ──
+        candidate_scores = None
+        if candidates and len(candidates) > 1:
+            candidate_scores = {}
+            for cand in candidates:
+                cand_scores = {}
+                for name, axis in self.axes.items():
+                    cand_scores[name] = self._score_axis(
+                        name, axis, cand.lower(), context
+                    )
+                candidate_scores[cand] = cand_scores
+
+        result = {
+            "problem_hash": problem_hash,
+            "problem": problem[:200],
+            "axes": axis_scores,
+            "weighted_score": round(weighted_norm, 3),
+            "recommendation": recommendation,
+            "top_concern": top_concern,
+            "top_advantage": top_advantage,
+            "candidates": candidate_scores,
+            "ts": datetime.now().isoformat(),
+        }
+
+        self._session_evals += 1
+        return result
+
+    def _score_axis(
+        self, name: str, axis: dict, text: str, context: dict
+    ) -> float:
+        """Heuristic axis scorer. Evolved axes use their own regex/keyword patterns.
+
+        Returns 0.0–1.0 (0 = low on this axis, 1 = high).
+        """
+        # ── Keyword-based scoring ──
+        keyword_map = {
+            "safety": {
+                "+": ["break", "crash", "corrupt", "regression", "security",
+                      "vulnerability", "injection", "data loss", "bug", "fail",
+                      "error", "wrong", "broken", "dangerous", "risky",
+                      "破壞", "崩潰", "安全", "漏洞", "風險", "危險"],
+                "-": ["safe", "tested", "verified", "harmless", "cosmetic",
+                      "安全", "測試過", "無害"],
+            },
+            "impact": {
+                "+": ["critical", "blocking", "major", "important", "key",
+                      "essential", "core", "foundation", "breaking change",
+                      "關鍵", "核心", "重要", "重大"],
+                "-": ["minor", "cosmetic", "nit", "trivial", "optional",
+                      "小", "次要", "可選"],
+            },
+            "urgency": {
+                "+": ["urgent", "asap", "immediately", "today", "now",
+                      "deadline", "hotfix", "緊急", "立刻", "馬上", "今天"],
+                "-": ["someday", "eventually", "later", "nice to have",
+                      "不急", "以後", "慢慢"],
+            },
+            "complexity": {
+                "+": ["complex", "difficult", "tricky", "many files",
+                      "large", "refactor", "rewrite", "migration",
+                      "複雜", "困難", "重構", "大改"],
+                "-": ["simple", "easy", "straightforward", "small",
+                      "簡單", "容易", "小改"],
+            },
+            "novelty": {
+                "+": ["new", "unfamiliar", "unknown", "never", "first time",
+                      "experiment", "explore", "新", "不熟悉", "首次", "探索"],
+                "-": ["familiar", "known", "routine", "standard", "common",
+                      "熟悉", "常規"],
+            },
+            "maintainability": {
+                "+": ["clean", "test", "document", "refactor", "improve",
+                      "quality", "technical debt", "整潔", "測試", "改善", "技術債"],
+                "-": ["hack", "quick fix", "workaround", "temporary",
+                      "臨時", "權宜", "快速修復"],
+            },
+            "dependency_fanout": {
+                "+": ["many files", "across", "multiple modules",
+                      "widespread", "cascade", "多個", "跨", "影響範圍大"],
+                "-": ["single file", "isolated", "local", "獨立", "單一"],
+            },
+        }
+
+        keywords = keyword_map.get(name, {"+": [], "-": []})
+        score = 0.5  # neutral baseline
+
+        for kw in keywords.get("+", []):
+            if kw in text:
+                score += 0.12
+        for kw in keywords.get("-", []):
+            if kw in text:
+                score -= 0.12
+
+        # ── Context-based adjustments ──
+        if name == "safety" and context.get("error_count", 0) > 3:
+            score += 0.15
+        if name == "complexity" and context.get("files_touched", 0) > 5:
+            score += 0.15
+        if name == "dependency_fanout":
+            ft = context.get("files_touched", 0)
+            if ft > 10:
+                score += 0.3
+            elif ft > 5:
+                score += 0.15
+        if name == "novelty":
+            seen_before = context.get("seen_before", True)
+            if not seen_before:
+                score += 0.25
+
+        return max(0.0, min(1.0, score))
+
+    # ═══ Learning & Memory ═══
+
+    def learn(
+        self,
+        result: dict,
+        decision: str,
+        outcome_success: bool,
+        outcome_detail: str = "",
+    ):
+        """Learn from an evaluation outcome.
+
+        Records the decision and adjusts axis weights based on
+        whether the evaluation accurately predicted the outcome.
+
+        Args:
+            result: The dict returned by .evaluate()
+            decision: What was actually decided
+            outcome_success: Whether the outcome was positive
+            outcome_detail: Optional description of what happened
+        """
+        record = {
+            "problem_hash": result.get("problem_hash", ""),
+            "problem": result.get("problem", "")[:200],
+            "axes": result.get("axes", {}),
+            "weighted_score": result.get("weighted_score", 0.5),
+            "recommendation": result.get("recommendation", ""),
+            "decision": decision,
+            "outcome_success": outcome_success,
+            "outcome_detail": outcome_detail[:200],
+            "ts": datetime.now().isoformat(),
+        }
+        self._append_evaluation(record)
+
+        # ── Adjust axis weights ──
+        # If recommendation was "proceed" but outcome was negative,
+        # increase weight of risk axes (safety, complexity, novelty)
+        rec = result.get("recommendation", "")
+        if rec == "proceed" and not outcome_success:
+            # False positive: we said go but it failed
+            self._boost_axes(["safety", "complexity", "novelty"], self.LEARN_BOOST_AMOUNT)
+        elif rec in ("caution", "block") and outcome_success:
+            # False negative: we said caution but it was fine
+            self._boost_axes(["impact", "urgency"], self.LEARN_BOOST_AMOUNT)
+
+        # ── Update cross-axis correlations ──
+        self._update_cross_patterns(result)
+
+        # ── Check if axis evolution is needed ──
+        if len(self._evaluations) >= 10 and len(self._evaluations) % 10 == 0:
+            self.evolve_axes()
+
+    def _boost_axes(self, axis_names: list[str], amount: float):
+        """Slightly increase weights of specified axes, re-normalize."""
+        for name in axis_names:
+            if name in self.axes:
+                self.axes[name]["weight"] = min(
+                    0.50, self.axes[name]["weight"] + amount
+                )
+        # Re-normalize
+        total = sum(a["weight"] for a in self.axes.values())
+        if total > 0:
+            for a in self.axes.values():
+                a["weight"] /= total
+        self._save_axes()
+
+    def _update_cross_patterns(self, result: dict):
+        """Track correlations between axis scores."""
+        axes = result.get("axes", {})
+        axis_names = sorted(axes.keys())
+        for i, a in enumerate(axis_names):
+            for b in axis_names[i + 1:]:
+                key = (a, b)
+                if key not in self._cross_patterns:
+                    self._cross_patterns[key] = {
+                        "sum_a": 0.0, "sum_b": 0.0,
+                        "sum_ab": 0.0, "sum_a2": 0.0, "sum_b2": 0.0,
+                        "n": 0, "last_updated": "",
+                    }
+                cp = self._cross_patterns[key]
+                cp["sum_a"] += axes[a]
+                cp["sum_b"] += axes[b]
+                cp["sum_ab"] += axes[a] * axes[b]
+                cp["sum_a2"] += axes[a] ** 2
+                cp["sum_b2"] += axes[b] ** 2
+                cp["n"] += 1
+                cp["last_updated"] = datetime.now().isoformat()
+
+        # Save periodically
+        if len(self._cross_patterns) % 10 == 0:
+            self._save_cross_patterns()
+
+    # ═══ Axis Evolution ═══
+
+    def evolve_axes(self) -> list[dict]:
+        """Discover new evaluation axes from accumulated data.
+
+        When existing axes fail to separate good outcomes from bad,
+        we look for patterns in the outcome details to suggest new axes.
+
+        Returns list of newly added axes (may be empty).
+        """
+        if len(self._evaluations) < 10:
+            return []
+
+        new_axes: list[dict] = []
+
+        # ── Check if existing axes discriminate outcomes ──
+        goods = [e for e in self._evaluations[-30:] if e.get("outcome_success")]
+        bads = [e for e in self._evaluations[-30:] if not e.get("outcome_success")]
+
+        if len(goods) < 3 or len(bads) < 3:
+            return []
+
+        # For each existing axis, check if mean score differs significantly
+        # between good and bad outcomes
+        for name, axis in self.axes.items():
+            g_scores = [e["axes"].get(name, 0.5) for e in goods]
+            b_scores = [e["axes"].get(name, 0.5) for e in bads]
+            g_mean = sum(g_scores) / len(g_scores) if g_scores else 0.5
+            b_mean = sum(b_scores) / len(b_scores) if b_scores else 0.5
+
+            diff = abs(g_mean - b_mean)
+            # If this axis discriminates well, increase confidence (weight)
+            if diff > 0.2:
+                self.axes[name]["weight"] = min(
+                    0.40, axis["weight"] + 0.01
+                )
+
+        # ── Discover new axes from outcome_detail text ──
+        # Look for recurring words in bad outcomes that aren't covered
+        bad_words: Counter = Counter()
+        good_words: Counter = Counter()
+        for e in bads[-15:]:
+            detail = e.get("outcome_detail", "")
+            for word in detail.lower().split():
+                if len(word) >= 3:
+                    bad_words[word] += 1
+        for e in goods[-15:]:
+            detail = e.get("outcome_detail", "")
+            for word in detail.lower().split():
+                if len(word) >= 3:
+                    good_words[word] += 1
+
+        # Words that appear in bad outcomes but rarely in good ones
+        # might indicate a missing axis
+        for word, count in bad_words.most_common(20):
+            if count >= 3 and good_words.get(word, 0) <= 1:
+                # Check this word isn't already covered by existing axes
+                covered = False
+                for axis in self.axes.values():
+                    if word in axis.get("description", "").lower():
+                        covered = True
+                        break
+                if not covered and len(word) >= 4:
+                    # Suggest a new axis
+                    new_name = f"evolved_{word}"
+                    if new_name not in self.axes:
+                        self._axis_evolution_generation += 1
+                        self.axes[new_name] = {
+                            "weight": 0.08,
+                            "description": f"Auto-discovered axis: pattern '{word}'",
+                            "polarity": -1,  # emerging from bad outcomes
+                            "category": "evolved",
+                            "evolved": True,
+                            "generation": self._axis_evolution_generation,
+                            "keywords": [word],
+                        }
+                        new_axes.append(dict(self.axes[new_name], name=new_name))
+
+                        # Re-normalize weights
+                        total = sum(a["weight"] for a in self.axes.values())
+                        if total > 0:
+                            for a in self.axes.values():
+                                a["weight"] /= total
+
+        if new_axes:
+            self._save_axes()
+
+        # Limit total axes to 15
+        if len(self.axes) > 15:
+            # Remove lowest-weight evolved axes
+            evolved = [(n, a) for n, a in self.axes.items() if a.get("evolved")]
+            evolved.sort(key=lambda x: x[1]["weight"])
+            for name, _ in evolved[: len(self.axes) - 15]:
+                del self.axes[name]
+            self._save_axes()
+
+        return new_axes
+
+    # ═══ Cross-Axis Insight Generation ═══
+
+    def _compute_correlation(self, key: tuple) -> float:
+        """Compute Pearson r for a cross-axis pair."""
+        cp = self._cross_patterns.get(key)
+        if not cp or cp["n"] < 5:
+            return 0.0
+        n = cp["n"]
+        numerator = n * cp["sum_ab"] - cp["sum_a"] * cp["sum_b"]
+        denom_a = (n * cp["sum_a2"] - cp["sum_a"] ** 2) ** 0.5
+        denom_b = (n * cp["sum_b2"] - cp["sum_b"] ** 2) ** 0.5
+        if denom_a == 0 or denom_b == 0:
+            return 0.0
+        return numerator / (denom_a * denom_b)
+
+    def generate_insights(self, force: bool = False) -> list[str]:
+        """Generate non-linear insights from the matrix.
+
+        Returns a list of human-readable insight strings.
+
+        Called every 6 turns (cached between).
+        """
+        global _emergent_insight_turn
+        if not force and _emergent_insight_turn - self._last_insight_turn < 6:
+            return self._cached_insights
+
+        self._last_insight_turn = _emergent_insight_turn
+        insights: list[str] = []
+
+        # ── 1. Cross-axis correlations ──
+        for key in list(self._cross_patterns.keys()):
+            r = self._compute_correlation(key)
+            if abs(r) > 0.6:
+                a_desc = self.axes.get(key[0], {}).get("description", key[0])
+                b_desc = self.axes.get(key[1], {}).get("description", key[1])
+                direction = "↗" if r > 0 else "↘"
+                insights.append(
+                    f"[matrix:cross] {key[0]} {direction} {key[1]} "
+                    f"(r={r:+.2f}): high {key[0]} predicts "
+                    f"{'high' if r > 0 else 'low'} {key[1]}"
+                )
+
+        # ── 2. Dominant axis (highest weight) ──
+        if self.axes:
+            dominant = max(self.axes.items(), key=lambda x: x[1]["weight"])
+            insights.append(
+                f"[matrix:dominant] Primary axis: '{dominant[0]}' "
+                f"(weight={dominant[1]['weight']:.2f}) — "
+                f"{dominant[1]['description'][:80]}"
+            )
+
+        # ── 3. Evolved axes report ──
+        evolved = [n for n, a in self.axes.items() if a.get("evolved")]
+        if evolved:
+            insights.append(
+                f"[matrix:evolved] {len(evolved)} self-discovered axes: "
+                f"{', '.join(evolved[:5])}"
+            )
+
+        # ── 4. Blind spot detection ──
+        # Axes with very low weight but high cross-correlation = potential blind spot
+        for key in self._cross_patterns:
+            r = self._compute_correlation(key)
+            if abs(r) > 0.5:
+                for ax_name in key:
+                    ax = self.axes.get(ax_name, {})
+                    if ax.get("weight", 0) < 0.05:
+                        insights.append(
+                            f"[matrix:blindspot] Axis '{ax_name}' is underweighted "
+                            f"(w={ax['weight']:.2f}) but has strong cross-axis signal"
+                        )
+
+        # ── 5. Memory stats ──
+        total_evals = len(self._evaluations)
+        if total_evals > 0:
+            recent = self._evaluations[-20:]
+            success_rate = sum(1 for e in recent if e.get("outcome_success")) / max(
+                len(recent), 1
+            )
+            insights.append(
+                f"[matrix:memory] {total_evals} evaluations stored, "
+                f"recent success rate: {success_rate:.0%}, "
+                f"{len(self.axes)} active axes"
+            )
+
+        self._cached_insights = insights
+        return insights
+
+    # ═══ Context Injection ═══
+
+    def context_injection(self) -> str:
+        """Generate compact context for LLM system prompt."""
+        parts: list[str] = []
+
+        # Current axis state
+        if self.axes:
+            top_axes = sorted(
+                self.axes.items(), key=lambda x: -x[1]["weight"]
+            )[:5]
+            axis_strs = [
+                f"{name}(w={axis['weight']:.2f})" for name, axis in top_axes
+            ]
+            parts.append(f"[matrix] Axes: {', '.join(axis_strs)}")
+
+        # Key cross-patterns
+        strong_corrs = []
+        for key in self._cross_patterns:
+            r = self._compute_correlation(key)
+            if abs(r) > 0.5:
+                strong_corrs.append(f"{key[0]}↔{key[1]}:{r:+.2f}")
+        if strong_corrs:
+            parts.append(f"[matrix:cross] {', '.join(strong_corrs[:3])}")
+
+        # Recent insights
+        insights = self.generate_insights()
+        if insights:
+            parts.extend(insights[:3])
+
+        return "\n".join(parts) if parts else ""
+
+    # ═══ Summary ═══
+
+    @property
+    def summary(self) -> str:
+        """Human-readable summary for /matrix command."""
+        lines = [
+            f"## Concept Matrix ({len(self.axes)} axes, "
+            f"{len(self._evaluations)} evaluations)",
+            "",
+        ]
+
+        # Axis table
+        lines.append("| Axis | Weight | Polarity | Evolved | Description |")
+        lines.append("|------|--------|----------|---------|-------------|")
+        for name, axis in sorted(
+            self.axes.items(), key=lambda x: -x[1]["weight"]
+        ):
+            pol = "+" if axis["polarity"] > 0 else "−"
+            ev = "⚡" if axis.get("evolved") else "—"
+            lines.append(
+                f"| {name} | {axis['weight']:.2f} | {pol} | {ev} | "
+                f"{axis['description'][:50]} |"
+            )
+
+        # Cross correlations
+        strong = [
+            (k, self._compute_correlation(k))
+            for k in self._cross_patterns
+            if abs(self._compute_correlation(k)) > 0.4
+        ]
+        if strong:
+            lines.append("")
+            lines.append("### Cross-Axis Correlations")
+            for (a, b), r in sorted(strong, key=lambda x: -abs(x[1]))[:8]:
+                direction = "↗" if r > 0 else "↘"
+                lines.append(f"- {a} {direction} {b}: r={r:+.2f}")
+
+        # Memory stats
+        if self._evaluations:
+            recent = self._evaluations[-30:]
+            successes = sum(1 for e in recent if e.get("outcome_success"))
+            lines.append("")
+            lines.append(
+                f"### Memory: {len(self._evaluations)} evaluations | "
+                f"Recent success: {successes}/{len(recent)} "
+                f"({successes/max(len(recent),1):.0%})"
+            )
+
+        return "\n".join(lines)
+
+    @property
+    def stats(self) -> dict:
+        """Machine-readable stats dict (for dashboards, heartbeat, etc.)."""
+        recent = self._evaluations[-30:] if self._evaluations else []
+        successes = sum(1 for e in recent if e.get("outcome_success"))
+        return {
+            "axes_count": len(self.axes),
+            "evaluations_count": len(self._evaluations),
+            "cross_patterns_count": len(self._cross_patterns),
+            "recent_success_rate": (
+                successes / max(len(recent), 1) if recent else 0.0
+            ),
+            "axis_names": list(self.axes.keys()),
+        }
+
+
+# ── Singleton ──
+_concept_matrix_instance: ConceptMatrix | None = None
+
+
+def get_concept_matrix() -> ConceptMatrix:
+    """Get or create the singleton ConceptMatrix."""
+    global _concept_matrix_instance
+    if _concept_matrix_instance is None:
+        _concept_matrix_instance = ConceptMatrix()
+    return _concept_matrix_instance
+
+
+# ═══ Module Map Generator (P0) ═══
+# Injects a compact structural overview of all src/*.py files into system prompt.
+# This gives Ralph persistent awareness of the codebase topology without reading each file.
+
+import ast as _ast
+import os as _os
+
+
+def generate_module_map(root_dir: str = None) -> str:
+    """Generate a compact module structure overview.
+
+    Returns a Markdown-formatted string showing:
+      - File path
+      - Top-level classes
+      - Top-level public functions
+      - Estimated complexity (lines of code)
+
+    Cached after first generation. Safe to call every session.
+    """
+    if root_dir is None:
+        from src.config import PROJECT_ROOT as _pr
+        root_dir = str(_pr / "src")
+
+    cache_file = STATE_DIR / "module_map_cache.txt"
+    cache_ts_file = STATE_DIR / "module_map_cache.ts"
+
+    # Check cache freshness (regen if any .py changed in src/)
+    src_dir = Path(root_dir)
+    if cache_file.exists() and cache_ts_file.exists():
+        try:
+            cached_raw = safe_read_text(cache_ts_file)
+            if cached_raw is None:
+                raise ValueError("cache timestamp file not readable")
+            cached_ts = float(cached_raw.strip())
+            newest = max(
+                (f.stat().st_mtime for f in src_dir.rglob("*.py")
+                 if "__pycache__" not in str(f)),
+                default=0,
+            )
+            if newest <= cached_ts:
+                return safe_read_text(cache_file) or ""
+        except Exception:
+            pass
+
+    lines = ["## Module Map (src/ topology)\n"]
+
+    py_files = sorted(
+        f for f in src_dir.rglob("*.py")
+        if "__pycache__" not in str(f)
+    )
+
+    for fp in py_files:
+        rel = str(fp.relative_to(Path(root_dir).parent)).replace("\\", "/")
+        try:
+            code = safe_read_text(fp)
+        except Exception:
+            continue
+
+        n_lines = len(code.splitlines())
+        if n_lines == 0:
+            continue
+
+        classes = []
+        funcs = []
+
+        try:
+            tree = _ast.parse(code)
+            for node in _ast.iter_child_nodes(tree):
+                if isinstance(node, _ast.ClassDef):
+                    classes.append(node.name)
+                elif isinstance(node, (_ast.FunctionDef, _ast.AsyncFunctionDef)):
+                    if not node.name.startswith('_'):
+                        funcs.append(node.name)
+        except SyntaxError:
+            # Still report the file, just mark as unparseable
+            classes.append("?syntax-error")
+
+        tag = ""
+        if n_lines > 500:
+            tag = " [LARGE]"
+
+        lines.append(f"- **{rel}** ({n_lines}L){tag}")
+        if classes:
+            lines.append(f"  Classes: {', '.join(classes[:15])}")
+            if len(classes) > 15:
+                lines.append(f"  ... +{len(classes) - 15} more classes")
+        if funcs:
+            lines.append(f"  Public fns: {', '.join(funcs[:15])}")
+            if len(funcs) > 15:
+                lines.append(f"  ... +{len(funcs) - 15} more")
+
+    result = "\n".join(lines)
+
+    # Cache
+    try:
+        cache_file.write_text(result, encoding="utf-8")
+        cache_ts_file.write_text(str(time.time()), encoding="utf-8")
+    except Exception:
+        pass
+
+    return result
+
+
+def _brain_context_build(ctx_parts: list, user_input: str):
+    """Combined brain hook: inject module map + emergent insights."""
+    # 1. Module map
+    try:
+        mm = generate_module_map()
+        if mm:
+            ctx_parts.append(mm)
+    except Exception:
+        pass
+
+    # 2. Emergent insights
+    try:
+        ei_str = _get_emergent_insight_text()
+        if ei_str:
+            ctx_parts.append(ei_str)
+    except Exception:
+        pass
+
+
+RALPH_HOOKS = {
+    "on_context_build": (15, _brain_context_build),
+}
+
+
+# ═══ Emergent Insight — 突现灵感 (P0) ═══
+# Cross-module pattern discovery from Knowledge Graph.
+# Runs every 8 turns. Discovers hidden patterns spanning 3+ modules.
+
+_emergent_insight_instance = None
+_emergent_insight_turn = 0
+
+
+class EmergentInsight:
+    """Discovers cross-module patterns from the Knowledge Graph.
+
+    Generates actionable insights:
+      - Hub bottlenecks (most-connected nodes)
+      - Cross-module error patterns (same error in 3+ modules)
+      - Deep causal chains (3+ hops)
+      - Pattern convergence (time-clustered similar errors)
+    """
+
+    def __init__(self, kg=None, blackboard=None):
+        from src.knowledge import KnowledgeGraph as KG
+        from src.friction import Blackboard as BB
+        self.kg = kg or KG()
+        self.blackboard = blackboard or BB()
+        self._last_scan_turn = 0
+        self._cached_insights: list[dict] = []
+        self._insights_file = STATE_DIR / "emergent_insights.json"
+
+    def scan(self, turn_count: int, force: bool = False) -> list[dict]:
+        """Run scan if enough turns elapsed. Returns insight list."""
+        if not force and turn_count - self._last_scan_turn < 8:
+            return self._cached_insights
+
+        self._last_scan_turn = turn_count
+
+        insights: list[dict] = []
+
+        # 1. Hub bottlenecks
+        hubs = self.kg.most_connected(top_n=8)
+        for h in hubs:
+            if h.get("connections", 0) >= 3:
+                node = h.get("node", {})
+                insights.append({
+                    "type": "bottleneck",
+                    "severity": "high" if h["connections"] >= 6 else "medium",
+                    "msg": (
+                        f"Bottleneck: '{node.get('label', '?')}' "
+                        f"({node.get('type', '?')}) has {h['connections']} "
+                        f"connections — consider decoupling"
+                    ),
+                    "connections": h["connections"],
+                    "node_id": h.get("id"),
+                })
+
+        # 2. Cross-module error patterns
+        error_nodes = self.kg.find_nodes("error")
+        if len(error_nodes) >= 3:
+            # Group errors by shared words (proxy for same bug type across modules)
+            from collections import Counter as _Ctr
+            import re as _re
+            word_to_files: dict[str, set] = defaultdict(set)
+            for node in error_nodes:
+                files = node.get("data", {}).get("files", [])
+                words = set(_re.findall(r"\w{4,}", node.get("label", "").lower()))
+                for w in words:
+                    word_to_files[w].update(files)
+
+            for word, files in word_to_files.items():
+                if len(files) >= 3:
+                    insights.append({
+                        "type": "cross_module_error",
+                        "severity": "high",
+                        "msg": (
+                            f"Cross-module error pattern: '{word}' appears in "
+                            f"{len(files)} modules: {', '.join(sorted(files)[:5])}"
+                        ),
+                        "keyword": word,
+                        "module_count": len(files),
+                    })
+
+        # 3. Deep causal chains
+        chains = self.kg.find_causal_chains()
+        for chain in chains:
+            if len(chain) >= 3:
+                labels = [
+                    self.kg.nodes.get(nid, {}).get("label", "?")
+                    for nid in chain
+                ]
+                insights.append({
+                    "type": "deep_causal_chain",
+                    "severity": "medium",
+                    "msg": f"Causal chain ({len(chain)} hops): {' → '.join(labels)}",
+                    "chain": chain,
+                })
+
+        # 4. Pattern convergence — time-clustered edges
+        # Edges hit in the last 24h
+        from datetime import timedelta
+        now = datetime.now()
+        day_ago = now - timedelta(hours=24)
+        recent_edges = defaultdict(int)
+        for e in self.kg.edges:
+            tl = e.get("hit_timeline", [])
+            hits_24h = sum(1 for t in tl if t > day_ago.isoformat())
+            if hits_24h >= 2:
+                src_label = self.kg.nodes.get(e["source"], {}).get("label", "?")
+                tgt_label = self.kg.nodes.get(e["target"], {}).get("label", "?")
+                recent_edges[f"{src_label}→{tgt_label}"] += hits_24h
+
+        if recent_edges:
+            top_recent = sorted(recent_edges.items(), key=lambda x: -x[1])[:5]
+            for edge_label, count in top_recent:
+                if count >= 3:
+                    insights.append({
+                        "type": "pattern_convergence",
+                        "severity": "medium",
+                        "msg": f"Hot pattern (24h): '{edge_label}' hit {count}x — pattern accelerating",
+                        "hits_24h": count,
+                    })
+
+        # 5. Enforcement log patterns — cross-gate friction analysis
+        enforcer_log = STATE_DIR / "enforce_consequences" / "consequences.jsonl"
+        if enforcer_log.exists():
+            try:
+                raw = enforcer_log.read_text(encoding="utf-8")
+                enforcer_entries = [json.loads(line) for line in raw.splitlines() if line.strip()]
+                hour_ago = now - timedelta(hours=1)
+                recent_blocks = [e for e in enforcer_entries if e.get("ts", "") > hour_ago.isoformat()]
+                if len(recent_blocks) >= 5:
+                    # Top blocked operations
+                    blocked_ops = Counter(e.get("tool", "?") for e in recent_blocks)
+                    top_op, top_count = blocked_ops.most_common(1)[0]
+                    insights.append({
+                        "type": "enforcement_hotspot",
+                        "severity": "high" if top_count >= 8 else "medium",
+                        "msg": (
+                            f"Enforcement hotspot: '{top_op}' blocked {top_count}x in 1h "
+                            f"(gates: {Counter(e.get('gate','?') for e in recent_blocks).most_common(3)})"
+                        ),
+                        "blocked_tool": top_op,
+                        "block_count": top_count,
+                    })
+                # Recurring reasons
+                reason_counts = Counter(e.get("reason", "").strip()[:80] for e in enforcer_entries[-50:])
+                for reason, count in reason_counts.most_common(3):
+                    if count >= 5:
+                        insights.append({
+                            "type": "recurring_enforcement",
+                            "severity": "medium",
+                            "msg": f"Recurring enforcement: '{reason}' — blocked {count}x (last 50 blocks)",
+                            "reason": reason,
+                            "count": count,
+                        })
+            except Exception:
+                pass
+
+        self._cached_insights = insights
+        self._save_insights(insights)
+
+        # ── Dispatch high-severity insights to Blackboard agents ──
+        for ins in insights:
+            if ins.get("severity") != "high":
+                continue
+            try:
+                agent_map = {
+                    "bottleneck": "review",
+                    "cross_module_error": "guard",
+                    "deep_causal_chain": "review",
+                    "pattern_convergence": "watch",
+                    "enforcement_hotspot": "guard",
+                }
+                agent = agent_map.get(ins.get("type", ""), "review")
+                task_id = hashlib.md5(
+                    ins.get("msg", "").encode()
+                ).hexdigest()[:12]
+                self.blackboard.dispatch(
+                    agent=agent,
+                    task_id=f"insight-{task_id}",
+                    description=ins.get("msg", "")[:200],
+                    prompt=(
+                        f"Emergent insight: {ins.get('msg','')}\n"
+                        f"Type: {ins.get('type','')} | Severity: {ins.get('severity','')}\n"
+                        f"Investigate and take action if needed."
+                    ),
+                    priority="high",
+                )
+            except Exception:
+                pass
+
+        return insights
+
+    def render(self, insights: list[dict] = None) -> str:
+        """Render insights as a formatted context block."""
+        items = insights or self._cached_insights
+        if not items:
+            return ""
+
+        severity_icon = {"high": "⚡", "medium": "🔍", "low": "📝"}
+
+        lines = ["## Emergent Insights (突现灵感)\n"]
+        for i, ins in enumerate(items[:8]):
+            icon = severity_icon.get(ins.get("severity", "low"), "📝")
+            lines.append(f"{icon} [{ins.get('type', 'insight')}] {ins.get('msg', '')}")
+
+        return "\n".join(lines)
+
+    def _save_insights(self, insights: list[dict]):
+        """Persist insights for cross-session visibility."""
+        try:
+            self._insights_file.write_text(
+                json.dumps(insights, indent=2, default=str),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+
+    def _load_insights(self) -> list[dict]:
+        """Load previously saved insights."""
+        try:
+            if self._insights_file.exists():
+                return json.loads(safe_read_text(self._insights_file))
+        except Exception:
+            pass
+        return []
+
+
+def _get_emergent_insight_text() -> str:
+    """Get emergent insights as formatted text for context injection."""
+    global _emergent_insight_instance, _emergent_insight_turn
+    if _emergent_insight_instance is None:
+        _emergent_insight_instance = EmergentInsight()
+
+    _emergent_insight_turn += 1
+    insights = _emergent_insight_instance.scan(_emergent_insight_turn)
+    if not insights:
+        # Try loading cached insights from previous sessions
+        insights = _emergent_insight_instance._load_insights()
+
+    return _emergent_insight_instance.render(insights)

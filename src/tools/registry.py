@@ -336,7 +336,7 @@ TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "ProjectLint",
-            "description": "Lint the project with available linters. Tries: ruff (Python), PSScriptAnalyzer (PowerShell), eslint (JS/TS). Returns only errors/warnings, not style nits.",
+            "description": "Lint the project with available linters. Tries: ruff + mypy (Python), PSScriptAnalyzer (PowerShell), eslint (JS/TS). Returns only errors/warnings, not style nits.",
             "parameters": {
                 "type": "object",
                 "properties": {

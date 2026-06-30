@@ -13,11 +13,11 @@ This is the feedback loop that makes Ralph GET SMARTER every session:
 Hermes-like: structured training data from successful tool calls.
 NoResearch-like: batch verification before crystallization.
 """
-import json, hashlib, time
-from pathlib import Path
-from collections import defaultdict
-from src.config import STATE_DIR, PROJECT_ROOT
-from src.db import get_db, log_event
+import json
+import time
+
+from src.config import STATE_DIR, safe_read_text
+from src.db import log_event
 
 EXPLORE_DIR = STATE_DIR / "exploration"
 EXPLORE_DIR.mkdir(exist_ok=True)

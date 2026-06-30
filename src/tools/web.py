@@ -9,8 +9,15 @@ Providers (tried in order):
 All errors return "ERROR: ..." prefix for core.py self-healing integration.
 """
 
-import json, re, urllib.request, urllib.parse
+import json
+import re
+import socket
+import urllib.parse
+import urllib.request
 from html.parser import HTMLParser
+
+# Prevent indefinite hangs on DNS/TCP (critical for blocked hosts like DDG in CN)
+socket.setdefaulttimeout(12)
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -191,7 +198,7 @@ def _github_code_search(query: str, max_results: int) -> str:
 
     # Handle GitHub rate limiting
     if "message" in data and "API rate limit" in data.get("message", ""):
-        return f"ERROR: GitHub rate limit. Set GITHUB_TOKEN env for 5000 req/hour."
+        return "ERROR: GitHub rate limit. Set GITHUB_TOKEN env for 5000 req/hour."
 
     items = data.get("items", [])
     if not items:

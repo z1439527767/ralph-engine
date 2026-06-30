@@ -13,11 +13,16 @@ Ralph cognitive systems:
 Combined here to keep Ralph lean. One module, six systems.
 """
 
-import json, re, hashlib, subprocess, os
-from pathlib import Path
+import hashlib
+import json
+import re
+import subprocess
+from collections import Counter
+from dataclasses import dataclass
 from datetime import datetime, timedelta
-from collections import Counter, defaultdict
-from src.config import STATE_DIR, PROJECT_ROOT
+
+from src.config import STATE_DIR, safe_read_text
+from pathlib import Path
 
 FRICTION_DIR = STATE_DIR / "friction"
 FRICTION_DIR.mkdir(exist_ok=True)
@@ -358,6 +363,203 @@ INNATE_RULES = [
     },
 ]
 
+@dataclass
+class MemoryCell:
+    """A single immune memory B-cell — O(1) recall on re-exposure.
+
+    Attributes:
+        cell_id: Unique hash identifier for the threat pattern
+        pattern: The original threat pattern (truncated to 300 chars)
+        severity: original severity (low/medium/high/critical)
+        hit_count: number of re-exposures detected
+        affinity: 0.0-1.0, increases with each boost (maturation)
+        amplification: 1.0-5.0x response multiplier
+        response_speed: "fast" (1-2 hits) → "instant" (3+ hits)
+        created: ISO timestamp of first exposure
+        last_hit: ISO timestamp of most recent recall
+        cleared: whether the threat was cleared (True = memory cell active)
+    """
+    cell_id: str = ""
+    pattern: str = ""
+    severity: str = "medium"
+    hit_count: int = 0
+    affinity: float = 0.5
+    amplification: float = 1.0
+    response_speed: str = "fast"
+    created: str = ""
+    last_hit: str = ""
+    cleared: bool = True
+
+
+class MemoryBCellEngine:
+    """L3: Memory B-cells for instant O(1) threat recall.
+
+    Once a threat has been cleared, a memory B-cell persists.
+    On re-exposure:
+      - O(1) hash lookup (no pattern scan needed)
+      - Affinity maturation (more specific each recall)
+      - Response amplification (up to 5x severity)
+      - Cross-protection for token-similar threats
+      - 90-day half-life slow decay
+    """
+
+    def __init__(self, storage_dir: Path):
+        self._storage = storage_dir / "memory_cells.json"
+        self._cells: dict[str, MemoryCell] = {}
+        self._load()
+
+    # ── Persistence ──
+
+    def _load(self):
+        if self._storage.exists():
+            try:
+                data = json.loads(safe_read_text(self._storage) or "{}")
+                for cell_id, cell_data in data.get("cells", {}).items():
+                    self._cells[cell_id] = MemoryCell(**cell_data)
+            except Exception:
+                pass
+
+    def _save(self):
+        self._storage.parent.mkdir(parents=True, exist_ok=True)
+        data = {
+            "cells": {
+                cid: {
+                    "cell_id": c.cell_id,
+                    "pattern": c.pattern,
+                    "severity": c.severity,
+                    "hit_count": c.hit_count,
+                    "affinity": c.affinity,
+                    "amplification": c.amplification,
+                    "response_speed": c.response_speed,
+                    "created": c.created,
+                    "last_hit": c.last_hit,
+                    "cleared": c.cleared,
+                }
+                for cid, c in self._cells.items()
+            },
+            "updated": datetime.now().isoformat(),
+        }
+        self._storage.write_text(
+            json.dumps(data, indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
+
+    # ── Hashing ──
+
+    @staticmethod
+    def _hash(context: str) -> str:
+        """Stable hash for exact-match O(1) lookup."""
+        norm = re.sub(r'\s+', ' ', (context or "").lower().strip())[:200]
+        return hashlib.sha256(norm.encode()).hexdigest()[:16]
+
+    @staticmethod
+    def _tokenize(context: str) -> set[str]:
+        """Extract significant tokens for fuzzy matching."""
+        return set(re.findall(r'\w{4,}', (context or "").lower()))
+
+    # ── Core API ──
+
+    def recall(self, context: str) -> MemoryCell | None:
+        """O(1) exact hash recall — instant threat detection."""
+        h = self._hash(context)
+        cell = self._cells.get(h)
+        if cell and cell.cleared:
+            return cell
+        return None
+
+    def recall_fuzzy(self, context: str) -> list[MemoryCell]:
+        """Fuzzy recall by Jaccard token overlap — cross-protection."""
+        tokens = self._tokenize(context)
+        if not tokens:
+            return []
+        scored: list[tuple[float, MemoryCell]] = []
+        for cell in self._cells.values():
+            if not cell.cleared:
+                continue
+            cell_tokens = self._tokenize(cell.pattern)
+            union = tokens | cell_tokens
+            if not union:
+                continue
+            overlap = len(tokens & cell_tokens) / len(union)
+            if overlap > 0.3:
+                scored.append((overlap, cell))
+        scored.sort(key=lambda x: x[0], reverse=True)
+        return [c for _, c in scored[:5]]
+
+    def boost(self, context: str) -> dict:
+        """Boost a memory cell on re-exposure.
+
+        Returns dict with 'cross_protected' list of related cell_ids.
+        """
+        h = self._hash(context)
+        cell = self._cells.get(h)
+        if not cell:
+            # Try fuzzy match for cross-protection boost
+            fuzzy = self.recall_fuzzy(context)
+            if fuzzy:
+                cell = fuzzy[0]
+                h = cell.cell_id
+        if cell:
+            cell.hit_count += 1
+            cell.last_hit = datetime.now().isoformat()
+            cell.affinity = min(1.0, cell.affinity + 0.1)
+            cell.amplification = min(5.0, 1.0 + cell.hit_count * 0.5)
+            cell.response_speed = "instant" if cell.hit_count >= 3 else "fast"
+            self._save()
+            cross = self.recall_fuzzy(context)
+            return {
+                "cross_protected": [
+                    c.cell_id for c in cross[:3] if c.cell_id != h
+                ]
+            }
+        return {"cross_protected": []}
+
+    def create_memory(
+        self, pattern: str, severity: str = "medium", cleared: bool = True,
+    ) -> MemoryCell:
+        """Create a new memory B-cell after first threat clearance."""
+        cell_id = self._hash(pattern)
+        now = datetime.now().isoformat()
+        cell = MemoryCell(
+            cell_id=cell_id,
+            pattern=pattern[:300],
+            severity=severity,
+            hit_count=1,
+            affinity=0.5,
+            amplification=1.0,
+            response_speed="fast",
+            created=now,
+            last_hit=now,
+            cleared=cleared,
+        )
+        self._cells[cell_id] = cell
+        self._save()
+        return cell
+
+    def decay_all(self):
+        """90-day half-life: prune cells not recalled in 90 days."""
+        cutoff = datetime.now() - timedelta(days=90)
+        to_remove = []
+        for cell_id, cell in self._cells.items():
+            if cell.last_hit:
+                try:
+                    last = datetime.fromisoformat(cell.last_hit)
+                    if last < cutoff:
+                        to_remove.append(cell_id)
+                except Exception:
+                    pass
+        for cell_id in to_remove:
+            del self._cells[cell_id]
+        if to_remove:
+            self._save()
+
+    def stats(self) -> dict:
+        return {
+            "total_cells": len(self._cells),
+            "ready_cells": sum(1 for c in self._cells.values() if c.cleared),
+        }
+
+
 class ImmuneSystem:
     """
     Adaptive threat defense: L1 innate + L2 learned vaccines + L3 memory cells.
@@ -459,7 +661,7 @@ class ImmuneSystem:
                     matches.append(
                         {
                             "pattern": fm.pattern[:120],
-                            "fix": f"Cross-protected by memory of similar threat",
+                            "fix": "Cross-protected by memory of similar threat",
                             "severity": fm.severity,
                             "source": "cross_protection",
                             "memory_id": fm.cell_id,

@@ -8,7 +8,6 @@ Phase 4: MOTIVATE — governor assessment.
 
 Accesses Ralph instance via module-level _ralph reference, set by on_init hook.
 """
-import re
 
 # Module-level Ralph reference (set by hook on_init)
 _ralph = None

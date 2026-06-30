@@ -25,11 +25,17 @@ Repair strategies by error type:
 Integration: RALPH_HOOKS → on_post_tool (80), on_context_build (44)
 Command: /repair [file] [error]
 """
-import json, re, subprocess, shutil, hashlib
-from pathlib import Path
-from datetime import datetime
+import hashlib
+import json
+import re
+import shutil
+import subprocess
 from collections import defaultdict
-from src.config import STATE_DIR, PROJECT_ROOT, safe_read_text
+from datetime import datetime
+from pathlib import Path
+
+from src.config import STATE_DIR, safe_read_text
+from src.enforce.prevention_registry import register_prevention_rule
 
 REPAIR_DIR = STATE_DIR / "code_repair"
 REPAIR_DIR.mkdir(exist_ok=True)
@@ -389,6 +395,37 @@ class CodeRepairer:
 
         if result["success"]:
             self._success_counts[plan.error_type] += 1
+            # ── PreventionRegistry: register this error pattern as covered ──
+            try:
+                cause_hash = hashlib.md5(
+                    plan.root_cause.encode()[:80]
+                ).hexdigest()[:8]
+                register_prevention_rule(
+                    rule_id=f"repair:{plan.error_type}:{cause_hash}",
+                    description=f"Auto-repair: {plan.root_cause[:120]}",
+                    prefixes=[f"{plan.error_type}:"],
+                )
+            except Exception:
+                pass
+
+            # ── Learning Loop 2: Repair→Lesson ──
+            # Every successful repair becomes a lesson for future context injection.
+            # The LLM will see this next time the same error type appears.
+            try:
+                from src.black_hole import absorb as bh_absorb
+                fix_desc = "; ".join(
+                    s.get("description", "")[:80] for s in plan.steps[:3]
+                )
+                bh_absorb(
+                    summary=f"[{plan.error_type}] {plan.root_cause[:150]}",
+                    fix=f"Repair ({plan.confidence:.0%} confidence): {fix_desc}",
+                    category="code",
+                    severity="high",
+                    source="code_repair",
+                    fingerprints=f"{plan.error_type} {plan.root_cause[:60]}"
+                )
+            except Exception:
+                pass
 
         self._save()
         return result
@@ -580,8 +617,10 @@ class CodeRepairer:
         elif error_type == "subprocess_error":
             steps.extend(self._fix_subprocess_error(file_content, filepath))
 
-        else:  # logic_error or generic
-            steps.extend(self._fix_generic(file_content, error_message, error_line, filepath))
+        else:
+            # logic_error / unknown: no reliable auto-fix available
+            # _fix_generic returns empty list → confidence=0 → skipped
+            pass
 
         # Add common final step: run syntax check
         if filepath.endswith(".py"):
@@ -738,25 +777,70 @@ class CodeRepairer:
             "new_string": "",
         }]
 
-    def _fix_attribute_error(self, content: str, error: str, filepath: str) -> list[dict]:
-        """Fix AttributeError — add hasattr guard or .get()."""
-        m = re.search(r"'(\w+)' object has no attribute '(\w+)'", error)
-        if m:
-            obj_type, attr = m.group(1), m.group(2)
+    def _fix_attribute_error(
+        self, content: str, error: str, filepath: str
+    ) -> list[dict]:
+        """Fix AttributeError — hasattr guard, None check, or dict key access.
+
+        Only produces actionable fixes when the traceback contains:
+        - "'NoneType' object has no attribute 'X'" → suggest None guard
+        - "'X' object has no attribute 'Y'" → suggest hasattr() guard
+        - "'dict' object has no attribute 'Y'" → suggest .get() / ['Y']
+        Otherwise returns empty list (no reliable auto-fix).
+        """
+        # Pattern 1: NoneType — suggest None guard
+        m_none = re.search(
+            r"'NoneType'\s+object\s+has\s+no\s+attribute\s+'(\w+)'",
+            error
+        )
+        if m_none:
+            attr = m_none.group(1)
             return [{
                 "file": filepath,
-                "description": f"Add hasattr() guard for '{attr}' on {obj_type} object",
-                "action": "add_hasattr_guard",
+                "description": (
+                    f"NoneType has no attribute '{attr}' — "
+                    f"add None check (if obj is not None: obj.{attr})"
+                ),
+                "action": "add_none_guard",
+                "attr": attr,
                 "old_string": "",
                 "new_string": "",
             }]
-        return [{
-            "file": filepath,
-            "description": "AttributeError — add None check or hasattr guard",
-            "action": "manual_review",
-            "old_string": "",
-            "new_string": "",
-        }]
+
+        # Pattern 2: specific type missing attribute
+        m = re.search(
+            r"'(\w+)'\s+object\s+has\s+no\s+attribute\s+'(\w+)'",
+            error
+        )
+        if m:
+            obj_type, attr = m.group(1), m.group(2)
+            if obj_type == "dict":
+                return [{
+                    "file": filepath,
+                    "description": (
+                        f"dict has no attribute '{attr}' — "
+                        f"replace obj.{attr} with obj['{attr}'] or obj.get('{attr}')"
+                    ),
+                    "action": "dict_key_not_attr",
+                    "attr": attr,
+                    "old_string": "",
+                    "new_string": "",
+                }]
+            return [{
+                "file": filepath,
+                "description": (
+                    f"{obj_type} object has no attribute '{attr}' — "
+                    f"add hasattr(obj, '{attr}') guard or verify object type"
+                ),
+                "action": "add_hasattr_guard",
+                "attr": attr,
+                "obj_type": obj_type,
+                "old_string": "",
+                "new_string": "",
+            }]
+
+        # Cannot reliably auto-fix without a parseable traceback line
+        return []
 
     def _fix_boundary_error(self, content: str, error: str, line_num: int, error_type: str, filepath: str) -> list[dict]:
         """Fix IndexError or KeyError — add boundary check."""
@@ -843,15 +927,14 @@ class CodeRepairer:
         return steps[:3]  # Max 3 fixes per file
 
     def _fix_generic(self, content: str, error: str, line_num: int, filepath: str) -> list[dict]:
-        """Generic fix — provide context for manual analysis."""
-        steps = [{
-            "file": filepath,
-            "description": f"Review logic around line {line_num} — possible root cause identified",
-            "action": "analyze_and_review",
-            "old_string": "",
-            "new_string": "",
-        }]
-        return steps
+        """Generic fix — no reliable auto-fix for this error type.
+
+        Returning empty list signals to the engine:
+        - confidence = 0.0 → diagnose() returns low-confidence plan
+        - _on_post_tool's _UNRELIABLE_TYPES guard catches it upstream
+        - The error gets recorded in repair_history for human analysis
+        """
+        return []
 
     # ═══ Execution ═══
 
@@ -1016,7 +1099,7 @@ class CodeRepairer:
             if step.get("action") in ("replace_all", "replace_line", "replace_call"):
                 rollback.append({
                     "file": step.get("file", ""),
-                    "description": f"Rollback: restore original",
+                    "description": "Rollback: restore original",
                     "action": "restore_backup",
                     "old_string": step.get("new_string", ""),
                     "new_string": step.get("old_string", ""),
@@ -1060,6 +1143,44 @@ class CodeRepairer:
 _ralph = None
 
 
+# ── Error pattern detection for on_post_tool ──
+
+# Only match real Python traceback patterns, not narrative descriptions
+# Avoid matching "Error: ..." in natural language (too many false positives)
+_ERROR_SIGNATURES = [
+    r'Traceback\s*\(most recent call last\)',
+    r'File\s+"[^"]+",\s+line\s+\d+,\s+in\s+\w+',
+    r'SyntaxError:', r'NameError:', r'TypeError:', r'AttributeError:',
+    r'IndexError:', r'KeyError:', r'ImportError:', r'ModuleNotFoundError:',
+    r'FileNotFoundError:', r'IndentationError:', r'UnicodeDecodeError:',
+    r'AssertionError:',
+    # Subprocess-sourced errors (from tool output with ERROR: prefix)
+    r'^ERROR:\s+(?:Failed|Command|ModuleNotFoundError|SyntaxError)',
+    r'ERROR:\s+\'NoneType\' object has no attribute',
+]
+
+
+def _has_error_pattern(result: str) -> bool:
+    """Fast check: does result contain a recognizable ERROR traceback signature?
+
+    Now stricter: only matches real Python traceback lines or subprocess
+    ERROR: lines that start with ERROR: followed by a known failure keyword.
+    Avoids false-positives on "Error: something bad might happen" narratives.
+    """
+    if not result or not isinstance(result, str):
+        return False
+    return any(re.search(p, result, re.IGNORECASE | re.MULTILINE)
+               for p in _ERROR_SIGNATURES)
+
+
+def _extract_file_from_error(error_message: str) -> str:
+    """Extract the file path from a Python traceback."""
+    m = re.search(r'File "(.+?)", line (\d+)', error_message)
+    if m:
+        return m.group(1)
+    return ""
+
+
 def _on_init(ralph):
     global _ralph
     _ralph = ralph
@@ -1077,7 +1198,100 @@ def _on_context_build(user_input: str, ctx_parts: list):
         pass
 
 
+# ── Circuit breaker: track consecutive failures per (file, error_type) ──
+_circuit_breaker: dict[tuple[str, str], int] = {}
+_MAX_CONSECUTIVE_FAILURES = 3
+
+
+def _on_post_tool(tool_name: str, tool_input: dict, result: str):
+    """Auto-detect errors in tool results → diagnose → repair → learn.
+
+    This creates the 'reflex arc': tool fails → automatic repair without
+    the user needing to manually run /repair.
+
+    Priority 80: runs after selfheal (90) but before auto-learner (85).
+
+    🔧 2026-06-29: Hardened with circuit breaker, <string> guard, and
+    logic_error skip — fixes 5 recurring failure patterns.
+    """
+    r = _ralph
+    if r is None:
+        return
+
+    try:
+        # Only auto-repair on error results (now stricter: real tracebacks only)
+        if not _has_error_pattern(result):
+            return
+
+        # Extract file path from tool input or error traceback
+        filepath = tool_input.get("file_path", "")
+        if not filepath:
+            filepath = _extract_file_from_error(result)
+
+        # Guard 1: Skip synthetic/transient file paths
+        if not filepath or filepath == "<string>" or filepath.startswith("<"):
+            return
+
+        # Guard 2: File must actually exist on disk
+        if not Path(filepath).exists():
+            return
+
+        repairer = r.code_repairer
+
+        # Diagnose the error
+        plan = repairer.diagnose(filepath, result)
+
+        # Guard 3: Skip error types with no reliable auto-fix
+        _UNRELIABLE_TYPES = {"logic_error", "AttributeError"}
+        if plan.error_type in _UNRELIABLE_TYPES:
+            return  # These need human review, auto-repair makes things worse
+
+        # Guard 4: Confidence threshold (stricter: 0.55 min)
+        if plan.confidence < 0.55:
+            return
+
+        # Guard 5: Circuit breaker — stop after consecutive failures
+        breaker_key = (filepath, plan.error_type)
+        if breaker_key in _circuit_breaker:
+            if _circuit_breaker[breaker_key] >= _MAX_CONSECUTIVE_FAILURES:
+                return  # Circuit open — file is cursed, skip auto-repair
+
+        # Execute repair
+        exec_result = repairer.execute(plan)
+
+        # Update circuit breaker
+        if exec_result["success"]:
+            _circuit_breaker.pop(breaker_key, None)  # Reset on success
+        else:
+            _circuit_breaker[breaker_key] = _circuit_breaker.get(breaker_key, 0) + 1
+
+        # ── Reflect Arc: sync repair knowledge to all memory systems ──
+        repairer.learn_from_repair(
+            plan, exec_result,
+            error_db=getattr(r, 'error_db', None),
+            knowledge_graph=getattr(r, 'knowledge_graph', None),
+            personal_kb=getattr(r, 'personal_kb', None),
+        )
+
+        # ── Conditioned reflex: 3+ successes → engrave permanent rule ──
+        error_type = plan.error_type
+        success_count = repairer._success_counts.get(error_type, 0)
+        if success_count >= 3 and hasattr(r, 'codex_engraver'):
+            try:
+                r.codex_engraver.engrave_repair(
+                    error_type=error_type,
+                    root_cause=plan.root_cause,
+                    fix_steps=[s.get("description", "") for s in plan.steps[:3]],
+                )
+            except Exception:
+                pass
+
+    except Exception:
+        pass  # Auto-repair must never crash the main loop
+
+
 RALPH_HOOKS = {
     "on_init": (41, _on_init),
+    "on_post_tool": (80, _on_post_tool),
     "on_context_build": (44, _on_context_build),
 }
