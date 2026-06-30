@@ -2205,80 +2205,34 @@ class Ralph:
         save_session(self.messages)
 
     def repl(self):
-        """Interactive REPL loop with async input.
-
-        Background daemon reads stdin while Ralph streams. Queued input is
-        consumed immediately when the current turn ends — no more blocking.
-        """
+        """Interactive REPL loop. Simple blocking input — no stdin races."""
         print("Ralph Engine — type /help for commands, Ctrl+C to exit")
 
-        # ── Async input: read stdin in background daemon ──
-        stdin_queue: queue.Queue = queue.Queue()
-        stop_event = threading.Event()
-        reader_thread = threading.Thread(
-            target=_stdin_reader,
-            args=(stdin_queue, stop_event),
-            daemon=True,
-        )
-        reader_thread.start()
-
-        def _read_input() -> str:
-            """Get next input: queued first, then block on stdin."""
-            # Drain queued input (typed while Ralph was running)
+        while True:
             try:
-                return stdin_queue.get_nowait()
-            except queue.Empty:
-                pass
-            # Block on stdin
-            try:
-                sys.stdout.write("> ")
+                sys.stdout.write("\n> ")
                 sys.stdout.flush()
                 try:
-                    return sys.stdin.buffer.readline().decode(
+                    user = sys.stdin.buffer.readline().decode(
                         "utf-8", errors="replace"
                     ).strip()
                 except (AttributeError, OSError):
-                    return input("> ").strip()
+                    user = input("> ").strip()
             except (EOFError, KeyboardInterrupt):
-                return ""
+                print("\nGoodbye.")
+                break
 
-        try:
-            while True:
-                print(flush=True)
-                sys.stdout.write("> ")
-                sys.stdout.flush()
-                # Wait for input: check queue for 100ms, then poll stdin
-                user = ""
+            if not user:
+                continue
+            if user.startswith('/'):
+                self._handle_command(user)
+            else:
                 try:
-                    user = stdin_queue.get(timeout=0.1)
-                    # Show prompt retroactively for queued input
-                    sys.stdout.write(f"\r> {user}\n")
-                    sys.stdout.flush()
-                except queue.Empty:
-                    try:
-                        user = sys.stdin.buffer.readline().decode(
-                            "utf-8", errors="replace"
-                        ).strip()
-                    except (AttributeError, OSError):
-                        user = input("").strip()
-                    except (EOFError, KeyboardInterrupt):
-                        print("\nGoodbye.")
-                        break
-
-                if not user:
-                    continue
-                if user.startswith('/'):
-                    self._handle_command(user)
-                else:
-                    try:
-                        self.run(user)
-                    except Exception as e:
-                        import traceback
-                        traceback.print_exc()
-                        print(f"\nError: {e}")
-        finally:
-            stop_event.set()
-            reader_thread.join(timeout=1)
+                    self.run(user)
+                except Exception as e:
+                    import traceback
+                    traceback.print_exc()
+                    print(f"\nError: {e}")
 
     @staticmethod
     def _print_diff(old: str, new: str, filepath: str = "", context: int = 3):
