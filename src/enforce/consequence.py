@@ -10,7 +10,7 @@ from collections import Counter
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from src.config import STATE_DIR, safe_read_text
+from src.engine.config import STATE_DIR, safe_read_text
 
 _CONS_DIR = STATE_DIR / "enforce_consequences"
 _CONS_DIR.mkdir(parents=True, exist_ok=True)
@@ -42,6 +42,24 @@ def record(gate: str, tool: str, reason: str, file_path: str = "",
         entry["command"] = command[:500]
     with open(_LOG, "a", encoding="utf-8") as f:
         f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+    # ── Learning Loop 1: Block→Lesson ──
+    # Every enforcement block becomes a lesson for future context injection.
+    # High-severity blocks get higher priority in black_hole recall.
+    try:
+        from src.engine.black_hole import absorb as bh_absorb
+        bh_sev = "critical" if severity == "high" else "high" if severity == "medium" else "medium"
+        bh_absorb(
+            summary=f"[{gate}] {tool}: {reason[:120]}",
+            fix=f"Enforcement: {reason[:200]}"
+                + (f" on {file_path}" if file_path else ""),
+            category="enforcement",
+            severity=bh_sev,
+            source="enforce_gate",
+            fingerprints=f"{gate} {tool}"
+        )
+    except Exception:
+        pass
 
 
 def report(hours: float = 24.0) -> str:
@@ -130,7 +148,7 @@ def consequence_chain(tool: str, file_path: str) -> str:
     """Trace what happens if a tool fails right now.
 
     Returns a human-readable consequence chain:
-      Write src/core.py → syntax error → _post_turn_audit catches it
+      Write src/engine/core.py → syntax error → _post_turn_audit catches it
       → system message injected → LLM sees [audit] COMPILATION FAILURE
       → LLM fixes next turn → verified green
 
@@ -200,40 +218,4 @@ def consequence_chain(tool: str, file_path: str) -> str:
     return "\n".join(chain)
 
 
-def summary_tag() -> str:
-    """Return a compact summary tag of recent enforcement activity.
 
-    Format: 'BLK3/WRN1' meaning 3 blocked + 1 warned in last 4 hours.
-    Returns empty string if no log exists.
-    """
-    if not _LOG.exists():
-        return ""
-
-    cutoff = datetime.now() - timedelta(hours=4)
-    recent = []
-    try:
-        content = safe_read_text(str(_LOG))
-        if content is None:
-            return ""
-        for line in content.splitlines():
-            if line.strip():
-                e = json.loads(line)
-                if datetime.fromisoformat(e["ts"]) > cutoff:
-                    recent.append(e)
-    except Exception:
-        return ""
-
-    blocked = [e for e in recent if e["consequence"] == "blocked"]
-    if not blocked:
-        return ""
-
-    top_gate = Counter(e["gate"] for e in blocked).most_common(1)[0]
-    top_tool = Counter(e["tool"] for e in blocked).most_common(1)[0]
-    return (
-        "[enforce] {count} blocks in 4h — #{top_gate} on {top_tool} "
-        "most frequent. Review enforcement patterns?".format(
-            count=len(blocked),
-            top_gate=top_gate[0],
-            top_tool=top_tool[0],
-        )
-    )

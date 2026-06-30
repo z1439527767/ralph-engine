@@ -17,14 +17,12 @@ Architecture:
 
 import os
 import re
-import hashlib
-import subprocess
+from dataclasses import dataclass
 from pathlib import Path
-from dataclasses import dataclass, field
-from datetime import datetime
 
-from ..config import safe_read_text
+from ..engine.config import safe_read_text
 from .compliance import ComplianceTracker
+from .granularity import get_granularity_gate
 from .prevention_registry import register_prevention_rule
 
 # ── Prevention Rule Registry ──────────────────────────────────────
@@ -172,6 +170,24 @@ _ru_onedrive_placeholder = register_prevention_rule(
     ],
 )
 
+# Rule 10: safe_read_text NoneType chaining (PreGate)
+_ru_srt_none = register_prevention_rule(
+    rule_id="safe-read-text-none-guard",
+    description=(
+        "PreGate detects safe_read_text(...).split()/.strip() without None "
+        "guard. safe_read_text returns str|None — chaining methods on None "
+        "causes 'NoneType' object has no attribute 'split' (5x recurrence). "
+        "Fix: assign to variable, check if None before method call."
+    ),
+    prefixes=[
+        "ERROR: 'NoneType' object has no attribute 'split'",
+        "ERROR: 'NoneType' object has no attribute 'strip'",
+    ],
+    regexes=[
+        r"safe_read_text\([^)]+\)\.(split|strip|replace|startswith|find|lower|upper)\b",
+    ],
+)
+
 # ── Compiled regex for OneDrive placeholder path check ──
 # Matches OneDrive paths on Windows
 _ONEDRIVE_RE = re.compile(
@@ -280,9 +296,9 @@ def _check_none_concat_content(content: str) -> bool:
     # Skip raw string regex lines (r'...', r"...") that contain stdout/stderr
     # as regex literals — major Phase 2 false positive source.
     code_lines = [
-        l.strip() for l in lines
-        if l.strip() and not l.strip().startswith('#')
-        and not l.strip().startswith(("r'", 'r"', "rf'", 'rf"', "fr'", 'fr"', "R'", 'R"'))
+        line.strip() for line in lines
+        if line.strip() and not line.strip().startswith('#')
+        and not line.strip().startswith(("r'", 'r"', "rf'", 'rf"', "fr'", 'fr"', "R'", 'R"'))
     ]
     flat = ' '.join(code_lines)
 
@@ -335,6 +351,57 @@ def _check_none_concat_content(content: str) -> bool:
     return False
 
 
+# ── Compiled regex for safe_read_text NoneType chaining ──
+# Detects safe_read_text(...).split()/.strip() etc. without None guard.
+# PREVENTION RULE 10: safe_read_text returns str|None — chaining methods
+# on None crashes with 'NoneType' object has no attribute 'split'.
+_SRT_CHAIN_RE = re.compile(
+    r'safe_read_text\([^)]+\)\.(split|strip|replace|startswith|find|lower|upper)\b'
+)
+
+
+def _check_srt_none_chaining(content: str) -> bool:
+    """
+    PREVENTION RULE (5x pattern): Scan content for safe_read_text() calls
+    that chain .split()/.strip() etc. without a None guard.
+
+    safe_read_text returns str|None. Chaining methods on None causes
+    'NoneType' object has no attribute 'split/strip/etc'.
+
+    Skips lines inside try/except blocks (guard is implicit) and
+    src/enforce/ files (self-documentation, not executable code).
+    """
+    if not content:
+        return False
+
+    lines = content.split('\n')
+    in_try_block = False
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith('#'):
+            continue
+        # Skip raw strings and re.compile lines (regex documentation)
+        if stripped.startswith(("r'", 'r"', "rf'", 'rf"', "fr'", 'fr"', "R'", 'R"')):
+            continue
+        if 're.compile' in stripped:
+            continue
+        # Track try/except context (simple heuristic)
+        if stripped.startswith('try:'):
+            in_try_block = True
+            continue
+        if stripped.startswith('except'):
+            in_try_block = False
+            continue
+        # Skip lines inside try blocks (exception handler is the guard)
+        if in_try_block:
+            continue
+        # Check for safe_read_text chaining
+        if _SRT_CHAIN_RE.search(stripped):
+            return True
+
+    return False
+
+
 @dataclass
 class GateResult:
     """Result of a gate check."""
@@ -342,6 +409,7 @@ class GateResult:
     allowed: bool
     reason: str = ""
     action_required: str = ""
+    interactive: bool = False  # True = ask user, not hard block
 
     def __bool__(self):
         return self.allowed
@@ -355,11 +423,20 @@ class GateResult:
     def deny(reason: str, action: str = "") -> 'GateResult':
         """Factory for a blocking gate result with reason and action."""
         return GateResult(False, reason, action)
+
+    @staticmethod
+    def ask(reason: str, action: str = "") -> 'GateResult':
+        """Factory for interactive confirmation (not a hard block).
+
+        Tool is temporarily blocked but user can type 'y' to proceed.
+        """
+        return GateResult(False, reason, action, interactive=True)
 class PreGate:
     """Pre-execution gate. Blocks dangerous operations before they run."""
 
     def __init__(self):
         self.compliance = ComplianceTracker()
+        self._granularity = get_granularity_gate()
         self._read_files: set = set()
         self._edit_count: int = 0
         # Timestamp of last review subagent spawn. Used by PRECOMMIT gate
@@ -370,6 +447,12 @@ class PreGate:
         # Maps cmd_hash → (timestamp, count). Suppresses re-blocking same
         # command within 60 seconds. Prevents log noise from rapid retries.
         self._bash_deny_cache: dict[str, tuple[float, int]] = {}
+        # Repeat-loop detection: track consecutive same-tool calls
+        self._repeat_tracker: dict[str, tuple[str, int, str]] = {}
+        # Positive reinforcement cache: avoid praising same pattern twice
+        self._praised: set[str] = set()
+        # Granularity gate — enforces atomic edits and verify-after-edit
+        self._granularity = get_granularity_gate()
 
     def check(self, tool_name: str, tool_input: dict) -> GateResult:
         """Check if a tool call should be allowed to proceed."""
@@ -411,7 +494,7 @@ class PreGate:
             # Check if file was read first
             elif fp and fp not in self._read_files:
                 # Check compliance state — use persisted counter (resets on review)
-                from src.config import MAX_EDITS_WITHOUT_REVIEW, MAX_EDITS_HARD_BLOCK
+                from src.engine.config import MAX_EDITS_HARD_BLOCK, MAX_EDITS_WITHOUT_REVIEW
                 effective_edits = self.compliance.edit_count + 1
                 if effective_edits > MAX_EDITS_HARD_BLOCK:
                     return GateResult.deny(
@@ -420,13 +503,13 @@ class PreGate:
                         "Run review subagent",
                     )
                 if effective_edits > MAX_EDITS_WITHOUT_REVIEW:
-                    return GateResult.deny(
-                        f"WARNING: {effective_edits} edits without review. "
-                        "Spawn adversarial-reviewer or continue at your own risk.",
-                        "Run review subagent or proceed",
+                    return GateResult.ask(
+                        f"WARNING: {effective_edits} edits without review. Proceed anyway?",
+                        "Run review subagent or type 'y' to proceed",
                     )
-                return GateResult.deny(
-                    "READ-REQUIRED: Read the file before editing it.", f"Run: Read({fp})"
+                return GateResult.ask(
+                    "READ-REQUIRED: Read the file before editing it. Proceed anyway?",
+                    f"Run Read({fp}) or type 'y'",
                 )
 
             # Security check for sensitive files
@@ -465,6 +548,40 @@ class PreGate:
                         "This is a 13x repeated error.",
                         "Add 'or \"\"' guard to both output attrs",
                     )
+
+                # PREVENTION: safe_read_text chaining without None guard (5x pattern)
+                # safe_read_text returns str|None. Chaining .split() / .strip()
+                # on None crashes with 'NoneType' object has no attribute 'split'.
+                if content_to_check and _check_srt_none_chaining(content_to_check):
+                    return GateResult.deny(
+                        "SRT-NONE-PREVENT: safe_read_text() result used without "
+                        "None guard. Assign to variable and check for None before "
+                        "calling .split() / .strip() / etc. This is a 5x repeated "
+                        "error causing 'NoneType' object has no attribute 'split'.",
+                        "Add 'if result is None: return/continue' guard",
+                    )
+
+            # ── Granularity gate: atomic-edit enforcement ──
+            # Rules: ATOMIC-EDIT-SIZE (≤25 lines), SINGLE-CONCERN (1 semantic
+            # unit per Edit), NO-BATCH-EDITING (max 2 consecutive Edits w/o
+            # verify). Codifies the 5-layer decomposition + 6-micro-step
+            # pipeline as deterministic enforcement.
+            if tool_name in ("Edit", "SafeEdit"):
+                old_str = tool_input.get("old_string", "")
+                new_str = tool_input.get("new_string", "")
+                g_result = self._granularity.check_edit(
+                    old_string=old_str,
+                    new_string=new_str,
+                    filepath=fp,
+                    tool_input=tool_input,
+                )
+                if not g_result:
+                    return GateResult.deny(
+                        f"{g_result.rule}: {g_result.detail}",
+                        g_result.action_required,
+                    )
+                if g_result.rule:  # warning — log but allow
+                    pass  # warning is non-blocking; proceed
 
         # ── Review-subagent detection ──
         # When a review/audit subagent is spawned, mark the timestamp
@@ -510,23 +627,62 @@ class PreGate:
                     "Run review subagent",
                 )
             # ── DESTRUCTIVE: only for non-git-commit commands ──
-            if self._is_destructive(cmd):
+            trigger = self._is_destructive(cmd)
+            if trigger:
                 import time
                 cmd_hash = str(hash(cmd.strip()))
                 now = time.time()
+                # Truncate cmd for display (max 80 chars)
+                cmd_snippet = cmd.strip()[:80] + ('...' if len(cmd.strip()) > 80 else '')
                 if cmd_hash in self._bash_deny_cache:
                     last_ts, count = self._bash_deny_cache[cmd_hash]
                     if now - last_ts < 60:
                         self._bash_deny_cache[cmd_hash] = (now, count + 1)
                         return GateResult.deny(
-                            f"DESTRUCTIVE (dedup #{count+1}): same command re-blocked.",
+                            f"DESTRUCTIVE (dedup #{count+1}): '{trigger}' in "
+                            f"'{cmd_snippet}'",
                             "Review and confirm",
                         )
                 self._bash_deny_cache[cmd_hash] = (now, 1)
                 return GateResult.deny(
-                    "DESTRUCTIVE: Potentially destructive operation detected.",
+                    f"DESTRUCTIVE: '{trigger}' detected in "
+                    f"'{cmd_snippet}'",
                     "Review and confirm",
                 )
+
+        # ── Tool preference recommendations ──
+        # Non-blocking: suggests better tools but never denies.
+        # Covers 10-phase pipeline: MultiRead over sequential Read,
+        # SafeEdit over raw Edit, Grep before blind fix.
+        pref_result = self._granularity.check_tool_preference(tool_name, tool_input)
+        if pref_result and pref_result.rule:
+            return GateResult(
+                allowed=True,
+                reason=f"PREFERENCE: {pref_result.rule}: {pref_result.detail[:100]}",
+                action_required=pref_result.action_required,
+            )
+
+        # ── Positive reinforcement ──
+        # Acknowledge good pipeline discipline to strengthen the habit.
+        # Non-blocking. Only fires once per pipeline stage per file.
+        if self._deserves_praise(tool_name, tool_input):
+            return GateResult(
+                allowed=True,
+                reason="DISCIPLINE: Good pipeline discipline — "
+                       "you're following the 10-phase model correctly.",
+                action_required="",
+            )
+
+        # ── Repeat-pattern detection ──
+        # Detect when same tool is called repeatedly on same target
+        # without pipeline progress (e.g. Read→Read→Read with no Edit).
+        repeat_warning = self._detect_repeat_loop(tool_name, tool_input)
+        if repeat_warning:
+            return GateResult(
+                allowed=True,
+                reason=f"REPEAT-LOOP: {repeat_warning}",
+                action_required="Consider moving to next pipeline phase",
+            )
 
         return GateResult.allow()
 
@@ -547,6 +703,81 @@ class PreGate:
         self._read_files.clear()
         self._edit_count = 0
         self._last_review_ts = 0.0
+        # Also reset repeat-loop detection
+        self._repeat_tracker.clear()
+        self._praised.clear()
+
+    def _deserves_praise(self, tool_name: str, tool_input: dict) -> bool:
+        """Check if this tool call demonstrates good pipeline discipline.
+
+        Fire once per positive pattern — non-repeating (cached by
+        pattern key to avoid spam).
+        """
+        # Patterns that deserve acknowledgment:
+        praise_key = None
+
+        # 1. Read before Edit (the READ-REQUIRED gate passed)
+        if tool_name in ("Edit", "Write", "SafeEdit"):
+            fp = self._normalize_path(tool_input.get("file_path", ""))
+            if fp and fp in self._read_files:
+                praise_key = f"READ-BEFORE-EDIT:{fp}"
+
+        # 2. CheckSyntax immediately after Edit
+        if tool_name == "CheckSyntax":
+            fp = tool_input.get("file_path", "")
+            if fp and self._edit_count > 0:
+                praise_key = f"VERIFY-AFTER-EDIT:{fp}"
+
+        # 3. FindReferences before Edit
+        if tool_name == "FindReferences":
+            praise_key = "DEP-ANALYSIS"
+
+        # 4. ConventionCheck after verify
+        if tool_name == "ConventionCheck":
+            praise_key = "HYGIENE-CHECK"
+
+        # 5. RunTests after hygiene
+        if tool_name in ("RunTests", "CoverageReport"):
+            praise_key = "TEST-RUN"
+
+        if praise_key:
+            if praise_key not in getattr(self, '_praised', set()):
+                if not hasattr(self, '_praised'):
+                    self._praised: set[str] = set()
+                self._praised.add(praise_key)
+                return True
+        return False
+
+    def _detect_repeat_loop(self, tool_name: str, tool_input: dict) -> str:
+        """Detect when same tool→target is called 3+ times consecutively.
+
+        Returns warning string or empty string if no loop detected.
+        Tracks: (tool, target_fp, count, last_result_hash).
+        Reset on different tool or different target.
+        """
+        # Only track repetitive tools
+        repetitive_tools = {"Read", "Grep", "Glob", "FindReferences"}
+        if tool_name not in repetitive_tools:
+            # Different tool — reset loop tracking
+            self._repeat_tracker.pop("_current", None)
+            return ""
+
+        fp = tool_input.get("file_path", "") or tool_input.get("path", "")
+        target = f"{tool_name}:{fp}" if fp else tool_name
+
+        current = self._repeat_tracker.get("_current")
+        if current and current[0] == target:
+            count = current[1] + 1
+            self._repeat_tracker["_current"] = (target, count, current[2])
+            if count >= 3:
+                return (
+                    f"'{tool_name}' called {count}x on '{fp or 'same target'}'. "
+                    f"Proceed to next pipeline phase — Read is done, now Edit."
+                )
+        else:
+            self._repeat_tracker["_current"] = (target, 1, "")
+
+        return ""
 
     @staticmethod
     def _normalize_path(filepath: str) -> str:
@@ -649,29 +880,44 @@ class PreGate:
     )
 
     @staticmethod
-    def _is_destructive(cmd: str) -> bool:
+    def _is_destructive(cmd: str) -> str | None:
+        """Check if cmd is destructive. Returns trigger-word if blocked, None if safe.
+
+        HARDENED (2025): Returns string instead of bool so the denial message
+        can include the specific trigger word.  Previously returned only
+        True/False, which forced a generic "Potentially destructive operation"
+        message — the LLM had no idea which substring was the problem and
+        retried the same command repeatedly (30 blocks in 4h, many clustered).
+        """
         cmd_stripped = cmd.strip()
         lower = cmd_stripped.lower()
 
         # ── Whitelist: clearly non-destructive commands ──
-        # 15 of 50 enforcement blocks were DESTRUCTIVE Bash false positives.
         # Read-only commands (dir, type, echo, cd, findstr, etc.) cannot be
         # destructive.  Whitelist them BEFORE the blind substring scan.
         if any(lower.startswith(p) for p in PreGate._SAFE_CMD_PREFIXES):
-            return False
+            return None
 
         # Python/python3/py commands: defer to ImmuneSystem for targeted checks.
         if PreGate._PYTHON_CMD_RE.match(cmd_stripped):
-            return False
-        # Chain-command: detect python -c as dominant intent (cd X && python -c "...")
+            return None
+        # Chain-command: detect python -c as dominant intent
         if PreGate._PYTHON_INLINE_RE.search(cmd_stripped):
-            return False
-        # General Python presence: if python/py appears as a word anywhere
-        # in the command, the dominant intent is Python execution.  Defer to
-        # ImmuneSystem for Python-specific checks.  Prevents false DESTRUCTIVE
-        # on pytest -k "rm -rf", python -m module args, etc.
+            return None
+        # General Python presence: defer to ImmuneSystem
         if re.search(r'\b(?:python\d*|py)\b', cmd_stripped, re.IGNORECASE):
-            return False
+            return None
+
+        # ── Strip quoted-string content before dangerous substring scan ──
+        # findstr "rm -rf" *.py → the pattern is inside quotes, not a command.
+        # Without this strip, grep/findstr/search operations trigger false
+        # DESTRUCTIVE blocks because the search pattern matches a dangerous
+        # keyword.  Only scan the "executable" parts of the command.
+        _scan = cmd_stripped
+        # Remove double-quoted strings (preserve the quotes as markers)
+        _scan = re.sub(r'"[^"]*"', '""', _scan)
+        # Remove single-quoted strings
+        _scan = re.sub(r"'[^']*'", "''", _scan)
 
         dangerous = [
             "rm -rf",
@@ -685,22 +931,22 @@ class PreGate:
             "TRUNCATE",
             "diskpart",
         ]
-        if any(d in cmd for d in dangerous):
-            return True
-        # "format" is too broad — .format(), string formatting, etc.
-        # Only flag as destructive when it looks like a disk format command:
-        #   format C:  format /FS:  format <drive>
+        for d in dangerous:
+            if d in _scan:
+                return d
+
+        # "format" is too broad — only flag as destructive when it looks
+        # like a disk format command: format C:  format /FS:  format <drive>
         if "format" in lower:
             # Skip Python method calls: .format(
             if ".format(" in cmd or ".format (" in cmd:
-                return False
+                return None
             # Disk format: followed by colon (C:, /FS:) or drive letter pattern
             if re.search(r'\bformat\s+[a-zA-Z]:', cmd) or \
                re.search(r'\bformat\s+/FS:', cmd, re.IGNORECASE):
-                return True
-            # Not a disk format — Python/other "format" usage
-            return False
-        return False
+                return "format (disk)"
+            return None
+        return None
 
     @staticmethod
     def _check_onedrive_placeholder(filepath: str) -> GateResult | None:
@@ -863,6 +1109,7 @@ class PostGate:
 
     def __init__(self):
         self.compliance = ComplianceTracker()
+        self._granularity = get_granularity_gate()
 
     def check(self, tool_name: str, tool_input: dict, tool_result: str) -> GateResult:
         """Check result after tool execution."""
@@ -880,10 +1127,76 @@ class PostGate:
                 action_required="Check error database",
             )
 
-        # After Write/Edit, trigger verification
-        if tool_name in ("Edit", "Write"):
+        # ═══════════════════════════════════════════════════════════
+        # 10-PHASE PIPELINE TRACKING
+        # Record each tool's contribution to the pipeline so
+        # suggest_next_step() can guide the agent.
+        # ═══════════════════════════════════════════════════════════
+
+        # Phase 0: Session bootstrap
+        if tool_name == "IndexBuild":
+            self._granularity.record_index_build()
+
+        # Phase 1: Knowledge
+        if tool_name == "KnowledgeSearch":
+            self._granularity.record_knowledge_search()
+
+        # Phase 2: Exploration — Read, Search
+        if tool_name in ("Read", "MultiRead"):
+            fp = tool_input.get("file_path", "")
+            if not fp and tool_name == "MultiRead":
+                # MultiRead with file_paths list — record each
+                fps = tool_input.get("file_paths", [])
+                for f in (fps or []):
+                    if f:
+                        self._granularity.record_read(f)
+            elif fp:
+                self._granularity.record_read(fp)
+
+        if tool_name in ("Grep", "BatchGrep"):
+            # Grep has 'path' (dir/file), BatchGrep has 'file_paths' or 'root_dir'
+            search_path = tool_input.get("path", "") or tool_input.get("root_dir", "")
+            self._granularity.record_search(search_path)
+
+        if tool_name == "Glob":
+            self._granularity.record_search()
+
+        # Phase 3: Dependency analysis
+        if tool_name in ("GoToDefinition", "Hover"):
+            fp = (tool_input.get("path", "") or
+                  tool_input.get("file_path", "") or "")
+            self._granularity.record_definition(fp)
+
+        if tool_name == "FindReferences":
+            fp = tool_input.get("path", "") or ""
+            self._granularity.record_references(fp)
+
+        if tool_name == "CodeMetrics":
             fp = tool_input.get("file_path", "")
             if fp:
+                self._granularity.record_metric(fp)
+
+        # Phase 6: Code hygiene
+        if tool_name == "DeadImports":
+            fp = tool_input.get("file_path", "")
+            if fp:
+                self._granularity.record_import_cleanup(fp)
+
+        if tool_name == "ConventionCheck":
+            fp = tool_input.get("file_path", "")
+            if fp:
+                self._granularity.record_convention(fp)
+
+        # Phase 7: Testing
+        if tool_name in ("RunTests", "CoverageReport"):
+            path = tool_input.get("path", "") or "src/"
+            self._granularity.record_test(path)
+
+        # After Write/Edit/SafeEdit, trigger verification
+        if tool_name in ("Edit", "Write", "SafeEdit"):
+            fp = tool_input.get("file_path", "")
+            if fp:
+                self._granularity.record_edit(fp)
                 self.compliance.save()
 
                 # ── POST-WRITE SAFETY NET: NoneType concat scan ──
@@ -909,6 +1222,102 @@ class PostGate:
                                 "Guard both stdout AND stderr with 'or \"\"'."
                             ),
                         )
+
+                    # POST-WRITE SAFETY NET: safe_read_text NoneType chaining
+                    # Mirrors PreGate SRT-NONE check. Catches violations that
+                    # evade pre-gate (multi-line, conditional branches, etc).
+                    srt_result = self._scan_srt_none_post(fp)
+                    if srt_result:
+                        self.compliance.add_error(
+                            tool_name,
+                            f"SRT-NoneType-risk: {srt_result}"
+                        )
+                        return GateResult(
+                            allowed=True,
+                            reason=f"SRT-NoneType-risk post-scan: {srt_result}",
+                            action_required=(
+                                "safe_read_text() returns str|None. "
+                                "Assign to variable and check for None "
+                                "before calling .split()/.strip()/etc."
+                            ),
+                        )
+
+                # ── Convention check after write ──
+                try:
+                    from src.enforce.conventions import lint_file
+                    violations = lint_file(fp)
+                    self._granularity.record_convention(fp)
+                    errors = [v for v in violations if v.severity == 'error']
+                    if errors:
+                        return GateResult(
+                            allowed=True,
+                            reason=f"Convention: {errors[0].rule} line "
+                                   f"{errors[0].line}: {errors[0].detail[:80]}",
+                            action_required="Fix convention errors.",
+                        )
+                except Exception:
+                    pass
+
+        # Phase 8: Project audit
+        if tool_name in ("ProjectVerify", "ProjectLint", "ProjectAudit"):
+            path = tool_input.get("path", "") or ""
+            self._granularity.record_project_audit(path)
+
+        # Phase 9: Git review
+        if tool_name in ("GitDiff", "GitStatus", "GitLog"):
+            self._granularity.record_git_review()
+
+        # ── Error recovery ──
+        if tool_name == "SelfRepair":
+            fp = tool_input.get("file_path", "")
+            if fp:
+                self._granularity.record_self_repair(fp)
+
+        # ── Granularity: record verification ──
+        # Track CheckSyntax calls to satisfy VERIFY-AFTER-EDIT rule.
+        if tool_name == "CheckSyntax":
+            fp = tool_input.get("file_path", "")
+            if fp:
+                self._granularity.record_verify(fp)
+
+        # ── Pipeline: suggest next step ──
+        # After each operation, recommend the next pipeline step
+        # if the current file has an incomplete pipeline.
+        # CRITICAL escalation: if completeness < 30% after an Edit,
+        # the next gate is a HARD BLOCK — no more edits until pipeline
+        # advances past CheckSyntax.
+        suggest_fp = tool_input.get("file_path", "")
+        if suggest_fp:
+            completeness = self._granularity.compute_completeness(suggest_fp)
+            skipped = self._granularity.detect_skipped_steps(suggest_fp)
+            suggestion = self._granularity.suggest_next_step(suggest_fp)
+
+            # ── Completeness enforcement ──
+            # Store the completeness score so PreGate→check_edit() can
+            # use it for PIPELINE-STALL enforcement.
+            state = self._granularity._get_state(suggest_fp)
+            if state:
+                state._completeness_score = completeness
+                state._skipped_count = len(skipped)
+
+            if suggestion:
+                # Critical: below 30% completeness after edit → hard block imminent
+                if completeness < 30 and suggestion == "CheckSyntax":
+                    return GateResult(
+                        allowed=False,
+                        reason=f"PIPELINE→BLOCK: {suggestion} MANDATORY for "
+                               f"'{Path(suggest_fp).name}' — completeness "
+                               f"{completeness}% (CRITICAL). {len(skipped)} "
+                               f"phases skipped. Next edit will be BLOCKED.",
+                        action_required=f"Run {suggestion} BEFORE any further edits",
+                    )
+                return GateResult(
+                    allowed=True,
+                    reason=f"PIPELINE→NEXT: {suggestion} for "
+                           f"'{Path(suggest_fp).name}' ({completeness}% complete, "
+                           f"{len(skipped)} skipped)",
+                    action_required=f"Run {suggestion}",
+                )
 
         return GateResult.allow()
 
@@ -968,5 +1377,49 @@ class PostGate:
                         f"{'stdout' if not left_ok else 'stderr'} unguarded"
                     )
             return "unsafe output attr concat (detected by flat scan)"
+
+        return ""
+
+    @staticmethod
+    def _scan_srt_none_post(filepath: str) -> str:
+        """
+        Post-write safety net: scan a just-written .py file for
+        safe_read_text() calls chaining .split()/.strip() etc.
+        without a None guard.
+
+        Mirrors PreGate SRT-NONE-PREVENT check. Delegates to
+        module-level _check_srt_none_chaining.
+        Returns violation description string if found, empty string if clean.
+        """
+        try:
+            content = safe_read_text(filepath)
+            if content is None:
+                return ""  # placeholder or missing, skip
+        except Exception:
+            return ""  # can't read, skip
+
+        if _check_srt_none_chaining(content):
+            # Find the specific violating line for the message
+            lines = content.split('\n')
+            in_try_block = False
+            for lineno, line in enumerate(lines, 1):
+                stripped = line.strip()
+                if not stripped or stripped.startswith('#'):
+                    continue
+                if stripped.startswith(("r'", 'r"', "rf'", 'rf"', "fr'", 'fr"', "R'", 'R"')):
+                    continue
+                if 're.compile' in stripped:
+                    continue
+                if stripped.startswith('try:'):
+                    in_try_block = True
+                    continue
+                if stripped.startswith('except'):
+                    in_try_block = False
+                    continue
+                if in_try_block:
+                    continue
+                if _SRT_CHAIN_RE.search(stripped):
+                    return f"line {lineno}: safe_read_text() result chained without None guard"
+            return "safe_read_text() chaining without None guard (detected)"
 
         return ""

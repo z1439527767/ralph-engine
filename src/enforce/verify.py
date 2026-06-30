@@ -9,15 +9,17 @@ Post-edit: ruff format + ruff check for Python files
 Import check: verifies imports still resolve after edit
 """
 
-import subprocess
 import json
 import re
+import subprocess
 from pathlib import Path
 from typing import Optional
 
+from ..engine.config import safe_read_text
+
 # ── NoneType concat prevention (shared with gates.py) ──
 from .gates import _check_none_concat_content
-from ..config import safe_read_text
+
 
 class AutoVerify:
     """Run syntax/reference checks after every file write."""
@@ -297,7 +299,8 @@ class AutoVerify:
             )
             if r.returncode != 0:
                 # Extract first few error lines
-                err_lines = [l for l in (r.stdout or "").split("\n") if "error TS" in l]
+                err_lines = [line for line in (r.stdout or "").split("\n")
+                             if "error TS" in line]
                 if err_lines:
                     return f"TS error: {'; '.join(err_lines[:3])}"
                 return f"TS error: {(r.stderr or '')[:200]}"

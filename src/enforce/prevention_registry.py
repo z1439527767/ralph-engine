@@ -12,7 +12,6 @@ Architecture:
 Both modules import this singleton. No circular dependency.
 """
 import re
-from typing import Optional
 
 
 class PreventionRule:

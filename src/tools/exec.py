@@ -16,7 +16,7 @@ from pathlib import Path
 
 # ── NoneType concat prevention (shared with enforce/gates.py) ──
 from src.enforce.gates import _check_none_concat_content
-from src.config import safe_read_text
+from src.engine.config import safe_read_text
 
 EXEC_TIMEOUT = 60  # max seconds for snippet execution
 PYTEST_TIMEOUT = 120  # max seconds for test suites
@@ -226,15 +226,15 @@ def run_pytest_changed(since_commit: str = "HEAD~1", timeout: int = PYTEST_TIMEO
     for sp in src_paths:
         sp_path = Path(sp)
         test_name = "test_" + sp_path.stem + ".py"
-        # Look in tests/ directory
-        candidate = Path("tests") / test_name
+        # Look in src/tests/ directory
+        candidate = Path("src/tests") / test_name
         if candidate.exists():
             targets.append(str(candidate))
 
     if not targets:
-        # Fall back to tests/ directory
-        if Path("tests").exists():
-            targets.append("tests/")
+        # Fall back to src/tests/ directory
+        if Path("src/tests").exists():
+            targets.append("src/tests/")
         else:
             return "(no test files found for changed sources)"
 

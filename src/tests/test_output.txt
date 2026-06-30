@@ -1,0 +1,4 @@
+  File "<string>", line 1
+    from pathlib import Path; from src.engine.hooks import HookRegistry; h = HookRegistry(); h.discover(Path('src')); def f(a,b,c): raise AttributeError('Introspector has no attribute log'); h.register('on_post_tool', f); h.trigger('on_post_tool','t',{},'r'); print('OK')
+                                                                                                                      ^^^
+SyntaxError: invalid syntax

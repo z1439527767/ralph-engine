@@ -22,7 +22,7 @@ The LLM never sees the gates, the verifier, or the compliance tracker. It cannot
 
 ```bash
 pip install -r requirements.txt
-python core/ralph.py
+python src/ralph.py
 ```
 
 Double-click `launch.bat` on Windows.
@@ -93,7 +93,7 @@ Architect, Searcher, Implementer, Reviewer, Tester, Optimizer, Security Auditor,
 - Context window compaction
 - Full audit logging (tool calls, LLM calls, file changes, errors)
 - Session persistence and resume
-- Multi-backend (DeepSeek, Anthropic, OpenRouter)
+- Multi-backend (DeepSeek, OpenRouter)
 
 ## Commands
 
@@ -101,7 +101,7 @@ Architect, Searcher, Implementer, Reviewer, Tester, Optimizer, Security Auditor,
 |---------|-------------|
 | `/help` | Show all commands |
 | `/status` | Engine state (model, turns, stress, energy) |
-| `/model <name>` | Switch model (v4, v4-fast, sonnet, haiku) |
+| `/model <name>` | Switch model (v4, v4-fast) |
 | `/cost` | Token and cost summary |
 | `/audit` | Compliance audit |
 | `/evolve` | Self-evolution findings + recent mutations |
@@ -133,50 +133,16 @@ Architect, Searcher, Implementer, Reviewer, Tester, Optimizer, Security Auditor,
 ## Project Structure
 
 ```
-core/ralph.py         # Entry point
-scripts/
-├── launch.bat        # Windows double-click launcher
-└── launch.ps1        # PowerShell launcher
-config/
-├── RALPH.md              # AI identity & guidance for this project
-├── config.json           # Engine configuration
-├── compliance.json       # Compliance state
-├── evolution-history.md  # Evolution gap analysis
-├── architecture.md       # Architecture deep-dive
-└── api.md                # Full API reference
-tests/
-├── conftest.py       # Pytest fixtures
-├── test_smoke.py     # 7 fast smoke tests
-└── test_integrity.py # 10 subsystem integrity tests
-src/
-├── core.py           # Central hub — all module integration
-├── config.py         # Configuration — multi-backend
-├── brain.py          # Brain system
-├── evolve.py         # Self-evolution + self-modify + model router
-├── heartbeat.py      # Autonomous health + exploration
-├── knowledge.py      # Knowledge graph
-├── selftest.py       # Testing framework
-├── matrix.py         # 14-specialist matrix engine
-├── rules.py          # 28 deterministic constraints
-├── audit.py          # Full audit logging
-├── memory.py         # Project memory
-├── friction.py       # Friction analysis + mitigation
-├── autonomy.py       # Autonomous decision engine
-├── storm.py          # Storm grounding engine
-├── codegraph.py      # Code knowledge graph
-├── lang.py           # Language detection
-├── cost.py           # Cost tracking
-├── efficiency.py     # Token/cache/compaction
-├── enforce/
-│   ├── gates.py              # Pre/Post execution gates
-│   ├── verify.py             # Auto-verify after writes
-│   ├── compliance.py         # Persistent compliance state
-│   ├── conventions.py        # 10-rule convention checker
-│   └── prevention_registry.py # Recurring error pattern registry
-└── tools/
-    ├── registry.py   # Tool schemas (14 tools)
-    ├── web.py        # Web search + fetch
-    ├── parallel.py   # Parallel operations + file index
-    ├── exec.py       # Safe code execution
-    └── git.py        # Git operations
+src/ralph.py          # Entry point
+src/engine/           # Core engine (50+ modules)
+src/enforce/          # Enforcement layer
+src/tools/            # Tool implementations
+src/config/           # All config files
+src/docs/             # All documentation
+src/tests/            # All tests
+pyproject.toml
+requirements.txt
+launch.bat / launch.ps1
+README.md / ARCHITECTURE.md
+.editorconfig / .gitignore
 ```

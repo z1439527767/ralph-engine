@@ -5,12 +5,12 @@ State survives sessions. The LLM can't reset or modify it.
 This is the engine's "conscience" — it remembers every unreviewed edit.
 """
 import json
-from pathlib import Path
 from datetime import datetime
+from pathlib import Path
 
-from src.config import STATE_DIR
+from src.engine.config import STATE_DIR, safe_read_text
+
 from .prevention_registry import is_error_resolved
-
 
 # ── Legacy resolved patterns (auto-registered at import time) ──
 # These are the original hardcoded prefixes that now feed into

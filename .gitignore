@@ -1,5 +1,6 @@
-# Ralph Engine user runtime state (~/.ralph/) — not tracked (per-user)
-# Project config (config/) — tracked (no secrets, template only)
+# Project config — config.example.json tracked, real secrets gitignored
+src/config/config.json
+src/config/skills-lock.json
 
 # Python
 __pycache__/
@@ -9,14 +10,15 @@ __pycache__/
 dist/
 build/
 .eggs/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
 
 # Temp / generated
 *.dis
 *.bak
 *.tmp
-dis_output.txt
-decompile_script.py
-dis_script.py
+*.hotpatch
 
 # Environment
 .env
@@ -32,6 +34,8 @@ Thumbs.db
 .DS_Store
 
 # Test artifacts
-.pytest_cache/
 .coverage
 htmlcov/
+
+# Ralph state (runtime data)
+.ralph/

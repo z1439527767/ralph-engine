@@ -5,17 +5,21 @@ MultiRead: read multiple files in parallel (8x faster)
 BatchGrep: grep multiple patterns/files in parallel
 FileIndex: build and query a project file index
 """
-import json, os
-from pathlib import Path
+import json
+import os
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
-from src.config import STATE_DIR
+from pathlib import Path
+
+from src.engine.config import STATE_DIR, safe_read_text
 
 
 def read_file_safe(filepath: str, max_lines: int = 100) -> str:
     """Read a file safely, returning key lines only."""
     try:
         content = safe_read_text(filepath)
+        if content is None:
+            return f"ERROR: Cannot read '{filepath}' (OneDrive placeholder or missing)"
         lines = content.split('\n')[:max_lines]
         return '\n'.join(lines)
     except Exception as e:

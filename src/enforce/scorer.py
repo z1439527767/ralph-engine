@@ -16,10 +16,13 @@ Deterministic. LLM cannot see or modify this code.
 """
 
 from __future__ import annotations
+
+from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
-from collections import defaultdict
+
+from src.engine.severity import from_risk_score
 
 
 @dataclass
@@ -44,6 +47,7 @@ class RiskBreakdown:
     estimated_coverage: float = 0.0
     composite_score: float = 0.0
     risk_level: str = "low"
+    severity: int = 1  # Severity enum value (MINIMAL=1..CRITICAL=5)
     recommendation: str = ""
     calculated_at: str = ""
 
@@ -64,7 +68,7 @@ class RiskScorer:
         self._load_edit_log()
 
     def _edit_log_file(self):
-        from src.config import STATE_DIR
+        from src.engine.config import STATE_DIR
 
         d = STATE_DIR / "scorer"
         d.mkdir(exist_ok=True)
@@ -72,6 +76,8 @@ class RiskScorer:
 
     def _load_edit_log(self):
         import json
+
+        from src.engine.config import safe_read_text
 
         try:
             f = self._edit_log_file()
@@ -126,6 +132,7 @@ class RiskScorer:
         raw = bd.impact_score * bd.churn_score * bd.coverage_score
         bd.composite_score = round(raw * 100.0, 1)
         bd.risk_level = self._level(bd.composite_score)
+        bd.severity = int(from_risk_score(bd.composite_score))
         bd.recommendation = self._recommend(bd)
         return bd
 
@@ -216,13 +223,13 @@ class RiskScorer:
         fp = Path(file_path)
         fname = fp.stem
 
-        from src.config import PROJECT_ROOT
+        from src.engine.config import PROJECT_ROOT
 
         candidates = [
             fp.parent / f"test_{fp.name}",
             fp.parent / f"{fname}_test.py",
-            PROJECT_ROOT / "tests" / f"test_{fp.name}",
-            PROJECT_ROOT / "tests" / f"{fname}_test.py",
+            PROJECT_ROOT / "src" / "tests" / f"test_{fp.name}",
+            PROJECT_ROOT / "src" / "tests" / f"{fname}_test.py",
         ]
 
         test_file = None

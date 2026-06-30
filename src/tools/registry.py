@@ -4,8 +4,6 @@ registry.py — Tool schemas (for LLM function calling).
 All 14 tools the engine can use. LLM sees these schemas.
 Execution dispatch is in core.py.
 """
-import subprocess, json, glob as globmod
-from pathlib import Path
 
 TOOL_SCHEMAS = [
     {
@@ -59,13 +57,42 @@ TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "Bash",
-            "description": "Execute a shell command.",
+            "description": "Execute a shell command (sh/bash on Unix, cmd.exe on Windows). For PowerShell, use the PowerShell tool. For Python code, use the Python tool.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "command": {"type": "string", "description": "The command to execute"}
                 },
                 "required": ["command"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "PowerShell",
+            "description": "Execute a PowerShell command via pwsh.exe. Use for Windows admin, registry, or PS-specific tasks. Not for bash/POSIX commands.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "command": {"type": "string", "description": "PowerShell command to execute"}
+                },
+                "required": ["command"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "Python",
+            "description": "Execute Python code and return stdout/stderr. Use for quick calculations, data processing, or testing code snippets without leaving the terminal.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "code": {"type": "string", "description": "Python code to execute"},
+                    "timeout": {"type": "integer", "description": "Max seconds (default 30)"}
+                },
+                "required": ["code"]
             }
         }
     },
@@ -350,13 +377,79 @@ TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "ProjectAudit",
-            "description": "Security and dependency audit. Checks: known vulnerabilities (pip audit / npm audit), exposed secrets in code, suspicious file permissions. Returns findings sorted by severity.",
+            "description": "Security and dependency audit. Checks: bandit (Python SAST), known vulnerabilities (pip audit / npm audit), exposed secrets in code. Returns findings sorted by severity.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "path": {"type": "string", "description": "Project root (default: current directory)"}
                 },
                 "required": []
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "TaskList",
+            "description": "List all tracked tasks with their status. Use to see what's pending, in progress, or completed.",
+            "parameters": {"type": "object", "properties": {}, "required": []}
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "KnowledgeSearch",
+            "description": "Search the knowledge graph for past fixes, error patterns, and learned solutions. Use before debugging unknown errors.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Error message or problem description to search for"}
+                },
+                "required": ["query"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "GoToDefinition",
+            "description": "Find where a symbol (function, class, variable) is defined. Use before editing to understand code structure.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "symbol": {"type": "string", "description": "Symbol name to find"},
+                    "path": {"type": "string", "description": "File or directory to search in (default '.')"}
+                },
+                "required": ["symbol"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "SelfRepair",
+            "description": "Trigger self-healing on a file. Analyzes errors and applies automatic fixes (encoding, BOM, syntax, imports). Use when a tool returns ERROR.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "file_path": {"type": "string", "description": "File that needs repair"},
+                    "error_message": {"type": "string", "description": "The exact error message from the failed tool"}
+                },
+                "required": ["file_path", "error_message"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "ConventionCheck",
+            "description": "Check a file for code convention violations (bare except, missing encoding, mutable defaults, etc). Run after editing.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "file_path": {"type": "string", "description": "File to check for convention violations"}
+                },
+                "required": ["file_path"]
             }
         }
     },
@@ -372,6 +465,211 @@ TOOL_SCHEMAS = [
                     "language": {"type": "string", "description": "Language: python, javascript, typescript, rust, go"}
                 },
                 "required": ["pattern"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "GitBlame",
+            "description": "Show who last modified each line of a file. Use to understand code history and find the right person to ask.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "file_path": {"type": "string", "description": "File to blame"},
+                    "max_lines": {"type": "integer", "description": "Max lines to show (default 30)"}
+                },
+                "required": ["file_path"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "TodoWrite",
+            "description": "Write a structured task plan before starting complex work. Shows what WILL be done, preventing scope drift.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "tasks": {"type": "string", "description": "Numbered list of tasks to complete, one per line"}
+                },
+                "required": ["tasks"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "Hover",
+            "description": "Get type info and docstring for a symbol at a specific location. Use to understand unfamiliar code without reading the whole file.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "symbol": {"type": "string", "description": "Symbol to inspect"},
+                    "path": {"type": "string", "description": "File or directory to search (default '.')"}
+                },
+                "required": ["symbol"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "SkillsSearch",
+            "description": "Search the skills.sh directory for reusable AI agent skills. Skills add capabilities like PDF reading, image generation, web scraping, etc. Use to find tools that extend the agent's abilities.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "What kind of skill to find (e.g. 'pdf', 'frontend', 'api', 'image')"}
+                },
+                "required": ["query"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "SkillsInstall",
+            "description": "Install a skill from skills.sh. Skills are reusable AI agent capabilities. After installing, the skill's tools become available.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "skill": {"type": "string", "description": "Skill name in owner/repo format (e.g. 'anthropics/skill-creator')"}
+                },
+                "required": ["skill"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "GitHubPR",
+            "description": "Create or search GitHub Pull Requests. Use to submit code changes for review. Requires gh CLI installed and authenticated.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "description": "create, list, view, or search"},
+                    "title": {"type": "string", "description": "PR title (for create)"},
+                    "body": {"type": "string", "description": "PR description (for create)"},
+                    "base": {"type": "string", "description": "Target branch (default: main)"},
+                    "query": {"type": "string", "description": "Search query (for search/list)"}
+                },
+                "required": ["action"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "InstallPackage",
+            "description": "Install Python packages ultra-fast using uv. 10-100x faster than pip. Use to add missing dependencies.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "package": {"type": "string", "description": "Package name(s) to install (e.g. 'requests' or 'ruff pytest')"}
+                },
+                "required": ["package"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "SQLQuery",
+            "description": "Run a SQL query against a SQLite database. Use to analyze data, inspect tables, or query stored state.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "database": {"type": "string", "description": "Path to .db or .sqlite file"},
+                    "query": {"type": "string", "description": "SQL SELECT query to execute (read-only, safe)"}
+                },
+                "required": ["database", "query"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "CodeMetrics",
+            "description": "Analyze a Python file for: line count, function count, cyclomatic complexity, maintainability index. Use before refactoring to measure improvement.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "file_path": {"type": "string", "description": "Python file to analyze"}
+                },
+                "required": ["file_path"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "DeadImports",
+            "description": "Find unused imports in a Python file. Use to clean up code and reduce dependency bloat.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "file_path": {"type": "string", "description": "Python file to scan for dead imports"}
+                },
+                "required": ["file_path"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "CoverageReport",
+            "description": "Run test coverage on a specific file or directory. Shows which lines are covered by tests and which are not.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "File or directory to check coverage for (default: src/)"}
+                },
+                "required": []
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "LSPDiagnostics",
+            "description": "Run pyright LSP diagnostics on a file. Returns REAL type errors, unused variables, import issues — much more accurate than CheckSyntax. Requires: npm install -g pyright.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "file_path": {"type": "string", "description": "Absolute path to Python file"}
+                },
+                "required": ["file_path"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "SemanticSearch",
+            "description": "Find functions/classes semantically similar to a query using the symbol index. Better than Grep for finding related code.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Natural language or symbol name to search for"},
+                    "top_n": {"type": "integer", "description": "Max results (default 10)"}
+                },
+                "required": ["query"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "Undo",
+            "description": "Undo the last edit(s). Restores file content from the edit journal. Use when a change went wrong.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "file_path": {"type": "string", "description": "Specific file to undo (omit to undo last edit across all files)"},
+                    "steps": {"type": "integer", "description": "Number of edits to undo (default 1)"}
+                },
+                "required": []
             }
         }
     }
