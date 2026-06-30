@@ -126,7 +126,10 @@ class HookRegistry:
         _validate_bytecode_freshness(src_dir)
 
         for py_file in sorted(src_dir.rglob("*.py")):
-            if py_file.parent.name == "__pycache__" or py_file.name == "__init__.py":
+            if py_file.parent.name in ("__pycache__", "tests",
+                                        ".pytest_cache", ".mypy_cache"):
+                continue
+            if py_file.name == "__init__.py" or py_file.name.startswith("_"):
                 continue
             rel = py_file.relative_to(src_dir.parent)
             mod_dotted = str(rel.with_suffix("")).replace("\\", ".").replace("/", ".")
