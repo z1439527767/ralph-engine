@@ -2118,7 +2118,23 @@ class Ralph:
                 })
 
                 # ── LOOP DETECT: same tool + key args 3x in 5 calls → warn ──
-                fp = f"{tn}:{ti.get('file_path','')}{ti.get('command','')}{ti.get('url','')}{ti.get('query','')}"[:120]
+                # Fingerprint includes the most distinguishing arg per tool type
+                fp_key = ""
+                if tn == 'Grep':
+                    fp_key = ti.get('pattern', '')[:80]
+                elif tn == 'Read':
+                    fp_key = f"{ti.get('file_path','')}:{ti.get('offset',0)}"
+                elif tn in ('Edit', 'Write'):
+                    fp_key = ti.get('file_path', '')[:80]
+                elif tn == 'Bash':
+                    fp_key = ti.get('command', '')[:80]
+                elif tn == 'WebFetch':
+                    fp_key = ti.get('url', '')[:80]
+                elif tn == 'WebSearch':
+                    fp_key = ti.get('query', '')[:80]
+                else:
+                    fp_key = str(ti)[:80]
+                fp = f"{tn}:{fp_key}"[:120]
                 self._recent_fingerprints.append(fp)
                 if len(self._recent_fingerprints) > 5:
                     self._recent_fingerprints.pop(0)
@@ -2126,18 +2142,12 @@ class Ralph:
                 if same >= 3:
                     sys.stdout.write(
                         f"{D}  *{R} {Y}loop{R} detect: {tn} repeated {same}x "
-                        f"— injecting warning\n"
+                        f"— warning printed (NOT injected into messages)\n"
                     )
                     sys.stdout.flush()
-                    self.messages.append({
-                        "role": "user",
-                        "content": (
-                            f"[system] WARNING: You called {tn} with the same "
-                            f"arguments {same} times in a row. This looks like a "
-                            f"loop. STOP. Either use a DIFFERENT tool, or if the "
-                            f"task is complete, state your conclusion."
-                        )
-                    })
+                    # NOTE: Do NOT inject into self.messages here — it would
+                    # break the tool_calls/tool_response alternating pattern
+                    # that the LLM API requires, causing HTTP 400.
 
             # Save session after each turn
             save_session(self.messages)
