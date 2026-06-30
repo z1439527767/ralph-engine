@@ -1504,7 +1504,58 @@ class Ralph:
         if nag:
             ctx_parts.append(nag)
         self.hooks.trigger_with_collect('on_context_build', ctx_parts, user_input)
+
+        # ── Matrix thinking: auto-trigger for complex tasks ──
+        if self._is_complex_task(user_input):
+            matrix_ctx = self._matrix_think(user_input)
+            if matrix_ctx:
+                ctx_parts.append(matrix_ctx)
+
         return '\n'.join(ctx_parts) if ctx_parts else ''
+
+    @staticmethod
+    def _is_complex_task(prompt: str) -> bool:
+        """Heuristic: does this task benefit from multi-specialist analysis?"""
+        complex_keywords = [
+            'refactor', 'architecture', 'design', 'migrate', 'restructure',
+            '重构', '架构', '设计', '迁移', 'optimize', '优化', 'audit', '审计',
+            'multi-file', '跨文件', '整个', '全部',
+        ]
+        prompt_lower = prompt.lower()
+        score = sum(1 for kw in complex_keywords if kw in prompt_lower)
+        # Multiple files mentioned = complex
+        file_refs = len(re.findall(r'[\w/]+\.(?:py|ps1|ts|js|json|md)', prompt))
+        return score >= 2 or file_refs >= 3 or len(prompt.split()) > 50
+
+    def _matrix_think(self, user_input: str) -> str:
+        """Run matrix decomposer and return specialist recommendations."""
+        try:
+            from src.engine.matrix import MatrixOrchestrator
+            m = MatrixOrchestrator()
+            dag = m.decompose(user_input)
+            if not dag.nodes:
+                return ""
+            # Show which specialists are recommended
+            specialists = list(set(n["agent"] for n in dag.nodes.values()))
+            D = _ANSI.DIM
+            R = _ANSI.RST
+            print(f"\n{D}  *{R} matrix: {len(specialists)} specialists → "
+                  f"{', '.join(specialists[:6])}")
+            # Inject as structured context
+            lines = ["[matrix] Task decomposed into specialist DAG:", ""]
+            for nid, node in sorted(dag.nodes.items()):
+                deps = ", ".join(node["deps"]) if node["deps"] else "none"
+                lines.append(
+                    f"  {node['agent']}({nid}): {node['task'][:120]} "
+                    f"[depends: {deps}]"
+                )
+            lines.append(
+                f"\n  Recommended approach: parallel phase 1 "
+                f"(search + analyze) → phase 2 (implement) → phase 3 (verify)"
+            )
+            return "\n".join(lines)
+        except Exception:
+            return ""
 
     def run(self, prompt: str):
         """Execute a single prompt through the agent loop."""

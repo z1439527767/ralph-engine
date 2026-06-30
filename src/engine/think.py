@@ -638,18 +638,36 @@ class ThinkEngine:
         return self.active_cycle
 
     def step(self, execute_fn=None) -> dict:
-        """Advance the active cycle by one verification step."""
+        """Advance the active cycle by one verification step.
+
+        Uses real tool dispatch (not hardcoded Grep). The execute_fn should
+        accept (tool_name, tool_input) and return a result string.
+        """
         if not self.active_cycle or self.active_cycle.is_done():
             return {'status': 'done'}
 
         c = self.active_cycle
         if c.state == CycleState.VERIFY and execute_fn:
             pred = c.hypotheses[-1]['prediction'][:100]
-            result = execute_fn('Grep', {'pattern': pred[:60], 'path': 'src/'})
-            ok = result and 'No matches' not in result and 'ERROR' not in result
-            c.add_evidence('Grep', result[:500] if result else '', ok)
+            # Choose verification tool based on prediction type
+            if any(kw in pred.lower() for kw in ('file', 'path', 'import', 'def ', 'class ')):
+                tool = 'Grep'
+                tool_input = {'pattern': pred[:60], 'path': 'src/'}
+            elif any(kw in pred.lower() for kw in ('run', 'build', 'test', 'compile', 'install')):
+                tool = 'Bash'
+                tool_input = {'command': pred[:200]}
+            elif any(kw in pred.lower() for kw in ('search', 'doc', 'api', 'http')):
+                tool = 'WebSearch'
+                tool_input = {'query': pred[:100], 'max_results': 3}
+            else:
+                tool = 'Grep'
+                tool_input = {'pattern': pred[:60], 'path': 'src/'}
+            result = execute_fn(tool, tool_input)
+            ok = bool(result and 'No matches' not in str(result)
+                     and 'ERROR' not in str(result)[:50])
+            c.add_evidence(tool, str(result)[:500] if result else '', ok)
             self.meta.record_decision('verify', c.problem[:100],
-                                      {'tool': 'Grep', 'confirms': ok})
+                                      {'tool': tool, 'confirms': ok})
 
         if c.is_done():
             self.completed.append({
