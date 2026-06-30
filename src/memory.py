@@ -13,11 +13,13 @@ Ralph remembers:
   - Bug patterns solved in project C → transferred to similar code in project D
   - Architecture decisions from project E → referenced when designing project F
 """
-import json, hashlib
-from pathlib import Path
-from datetime import datetime, timedelta
+import hashlib
+import json
 from collections import defaultdict
-from src.config import STATE_DIR, HOME, PROJECT_ROOT
+from datetime import datetime
+from pathlib import Path
+
+from src.config import PROJECT_ROOT, STATE_DIR, safe_read_text
 
 CROSS_MEMORY_DIR = STATE_DIR / 'cross_memory'
 CROSS_MEMORY_DIR.mkdir(exist_ok=True)
@@ -65,7 +67,7 @@ class ProjectMemory:
 
         for name, path in [('RALPH.md', self.cwd / 'RALPH.md'),
                            ('AGENTS.md', self.cwd / 'AGENTS.md'),
-                           ('config/RALPH.md', self.cwd / 'config' / 'RALPH.md')]:
+                           ('docs/RALPH.md', self.cwd / 'docs' / 'RALPH.md')]:
             if path.exists():
                 try:
                     text = safe_read_text(path)
@@ -128,12 +130,12 @@ class ProjectMemory:
         recent = self.recall()[-5:]
         if recent:
             lines = [f"- {l['topic']}: {l['detail'][:100]}" for l in recent]
-            parts.append(f"## Recent Learnings\n" + '\n'.join(lines))
+            parts.append("## Recent Learnings\n" + '\n'.join(lines))
 
         convs = self.get_conventions()
         if convs:
             lines = [f"- {k}: {v}" for k, v in convs.items()]
-            parts.append(f"## Project Conventions\n" + '\n'.join(lines))
+            parts.append("## Project Conventions\n" + '\n'.join(lines))
 
         return '\n\n'.join(parts)
 

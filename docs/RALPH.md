@@ -3,17 +3,20 @@
 > 📘 提示詞架構 → [docs/PROMPT.md](docs/PROMPT.md)
 > 📕 執法體系 → [docs/ENFORCEMENT.md](docs/ENFORCEMENT.md)
 > 📙 Python 風格 → [docs/CONVENTIONS.md](docs/CONVENTIONS.md)
-> 📗 架構深潛 → [config/architecture.md](config/architecture.md)
+> 📗 架構深潛 → [architecture.md](architecture.md)
 
 ## Path Conventions
 ```
 引擎/
 ├── core/
 │   └── ralph.py       ← Entry point
-├── config/
+├── docs/
 │   ├── RALPH.md       ← Coding standards (this file)
-│   ├── config.json
-│   └── compliance.json
+│   ├── api.md
+│   ├── architecture.md
+│   └── evolution-history.md
+├── config/
+│   └── config.json
 ├── src/
 │   ├── core.py        ← Main loop + tool execution
 │   ├── config.py      ← Configuration (~/.ralph/config.json)
