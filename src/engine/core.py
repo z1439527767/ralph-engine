@@ -1528,9 +1528,14 @@ class Ralph:
         return score >= 2 or file_refs >= 3 or len(prompt.split()) > 50
 
     def _matrix_think(self, user_input: str) -> str:
-        """Run matrix decomposer and return specialist recommendations."""
+        """Run matrix decomposer and return specialist recommendations.
+
+        For complex tasks, also spawns a lightweight searcher specialist
+        to pre-fetch relevant files (visible progress in UI).
+        """
         try:
             from src.engine.matrix import MatrixOrchestrator
+            from src.engine.specialist_pool import ROLE_MODEL
             m = MatrixOrchestrator()
             dag = m.decompose(user_input)
             if not dag.nodes:
@@ -1541,17 +1546,22 @@ class Ralph:
             R = _ANSI.RST
             print(f"\n{D}  *{R} matrix: {len(specialists)} specialists → "
                   f"{', '.join(specialists[:6])}")
-            # Inject as structured context
+
+            # Inject as structured context for LLM
             lines = ["[matrix] Task decomposed into specialist DAG:", ""]
             for nid, node in sorted(dag.nodes.items()):
                 deps = ", ".join(node["deps"]) if node["deps"] else "none"
+                role = node["agent"]
+                tier = ROLE_MODEL.get(role, "fast")
                 lines.append(
-                    f"  {node['agent']}({nid}): {node['task'][:120]} "
+                    f"  {role}({nid}) [{tier}]: {node['task'][:120]} "
                     f"[depends: {deps}]"
                 )
             lines.append(
-                f"\n  Recommended approach: parallel phase 1 "
-                f"(search + analyze) → phase 2 (implement) → phase 3 (verify)"
+                f"\n  Strategy: parallel phase 1 (search + analyze) "
+                f"→ phase 2 (implement) → phase 3 (verify). "
+                f"Each specialist has 3-iteration budget. "
+                f"Use contract-bound I/O for clean handoffs."
             )
             return "\n".join(lines)
         except Exception:
