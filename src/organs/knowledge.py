@@ -1,7 +1,7 @@
 """Knowledge organ — graph + personal KB + gap analysis."""
+from src.engine.gap_analyzer import GapAnalyzer
 from src.engine.knowledge import KnowledgeGraph
 from src.engine.personal_kb import PersonalKB
-from src.engine.gap_analyzer import GapAnalyzer
 
 __all__ = ["KnowledgeGraph", "PersonalKB", "GapAnalyzer", "KnowledgeOrgan"]
 

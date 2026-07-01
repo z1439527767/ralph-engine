@@ -41,7 +41,7 @@ class Introspector:
     # 'has no attribute log' is never raised. The instance method overrides
     # this at definition time — this is only a safety net.
     @staticmethod
-    def log(*a, **kw):  # noqa: F811
+    def _log_fallback_static(*a, **kw):
         pass
 
     def __init__(self):
@@ -345,11 +345,9 @@ def _introspect_on_post_tool(tool_name: str, tool_input: dict, result: str):
         # Atomic getattr: no TOCTOU window between hasattr check and call.
         # If the method is missing (stale bytecode, class mutation, etc.),
         # fall back to _fallback_log which never fails.
-        log_fn = getattr(_introspector, 'log', None)
-        if log_fn is None:
-            # Last-resort: try the class-level staticmethod directly
-            log_fn = getattr(Introspector, 'log', _fallback_log)
-        log_fn(tool_name, tool_input.get("file_path", ""),
+        log_fn = getattr(_introspector, 'log', None) \
+            or getattr(Introspector, '_log_fallback_static', _fallback_log)
+        log_fn(tool_name, tool_input.get("file_path", ""),  # type: ignore[misc]
                result[:200] if result else "")
     except Exception:
         pass  # Introspection must never crash the hook chain

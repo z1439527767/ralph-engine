@@ -379,7 +379,7 @@ class CompetitionEngine(LogMixin):
         """Should we run a tournament now?"""
         return self._cycle_count > 0 and self._cycle_count % TOURNAMENT_INTERVAL_CYCLES == 0
 
-    def run_tournament(self, domain_scores: dict[str, float] = None) -> TournamentResult:
+    def run_tournament(self, domain_scores: dict[str, float] | None = None) -> TournamentResult:
         """
         Run a competitive tournament between populations.
 
@@ -466,6 +466,26 @@ class CompetitionEngine(LogMixin):
         )
         self.save()
         return result
+
+    def _check_gene_quality(
+        self, winner: PopulationState, loser: PopulationState
+    ) -> dict:
+        """
+        Check whether gene transfer should be allowed, and with what multiplier.
+
+        Returns {"allowed": bool, "multiplier": float}
+        """
+        # Base: always allow
+        allowed = True
+        multiplier = 1.0
+        # Reduce multiplier if loser already has high fitness (avoid over-homogenization)
+        if loser.fitness_score > 50:
+            multiplier *= 0.5
+        # Increase if winner is significantly stronger
+        gap = winner.fitness_score - loser.fitness_score
+        if gap > 30:
+            multiplier = min(2.0, multiplier * 1.5)
+        return {"allowed": allowed, "multiplier": multiplier}
 
     def _transfer_genes(
         self, winner: PopulationState, loser: PopulationState, count: int

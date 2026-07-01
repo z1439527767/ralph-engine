@@ -113,6 +113,17 @@ class HookRegistry:
 
     # ── Discovery ──────────────────────────────────────────────
 
+    def register(self, hook_name: str, fn, priority: int = 50, source: str = "manual"):
+        """Register a single hook programmatically (no module scanning needed).
+
+        Useful for tests, dynamic hooks, and interactive use.
+        """
+        if hook_name not in self.HOOK_NAMES:
+            raise ValueError(f"Unknown hook: {hook_name}. Known: {self.HOOK_NAMES}")
+        self._hooks[hook_name].append((priority, fn, source))
+
+    # ── Discovery ──────────────────────────────────────────────
+
     def discover(self, src_dir: Path):
         """Scan src/**/*.py for modules with RALPH_HOOKS and register them.
 
@@ -120,7 +131,6 @@ class HookRegistry:
         registered once per session; re-discover clears old registrations
         from the same module before adding new ones.
         """
-        import sys as _sys
 
         # ── Purge stale bytecode before importing anything ──
         _validate_bytecode_freshness(src_dir)

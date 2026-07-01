@@ -238,9 +238,7 @@ class RiskScorer:
                 test_file = str(c)
                 break
 
-        has_test = test_file is not None
-
-        if not has_test:
+        if test_file is None:
             return 1.00, False, "", 0.0
 
         try:

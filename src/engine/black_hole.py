@@ -93,20 +93,25 @@ def absorb(
     """
     global _lessons, _fingerprints
     _load()
+    assert _lessons is not None
+    assert _fingerprints is not None
 
+    fp_list: list[str]
     if fingerprints is None:
         fps = _keyword_tokenize(summary + " " + fix)
-        fingerprints = [" ".join(sorted(fps)[:8])]
+        fp_list = [" ".join(sorted(fps)[:8])]
     elif isinstance(fingerprints, str):
-        fingerprints = _keyword_tokenize(fingerprints)
-        fingerprints = [" ".join(sorted(fingerprints)[:8])]
+        fps = _keyword_tokenize(fingerprints)
+        fp_list = [" ".join(sorted(fps)[:8])]
+    else:
+        fp_list = fingerprints
 
     lesson = {
         "id": hashlib.md5((summary + fix).encode()).hexdigest()[:10],
         "summary": summary[:300],
         "fix": fix[:500],
         "category": category,
-        "fingerprints": fingerprints,
+        "fingerprints": fp_list,
         "severity": severity,
         "source": source,
         "timestamp": datetime.now().isoformat(),
@@ -119,7 +124,7 @@ def absorb(
 
     idx = len(_lessons)
     _lessons.append(lesson)
-    for fp in fingerprints:
+    for fp in fp_list:
         for word in _keyword_tokenize(fp):
             _fingerprints.setdefault(word, []).append(idx)
 

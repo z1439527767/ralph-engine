@@ -25,7 +25,7 @@ CROSS_MEMORY_DIR = STATE_DIR / 'cross_memory'
 CROSS_MEMORY_DIR.mkdir(exist_ok=True)
 
 
-def _project_id(project_dir: Path = None) -> str:
+def _project_id(project_dir: Path | None = None) -> str:
     """Stable project identity from root path. Same project → same ID always."""
     root = str(project_dir or PROJECT_ROOT)
     return hashlib.md5(root.encode()).hexdigest()[:10]
@@ -34,7 +34,7 @@ def _project_id(project_dir: Path = None) -> str:
 class ProjectMemory:
     """Project-specific memory. Survives sessions. LLM sees this as context."""
 
-    def __init__(self, project_dir: str = None):
+    def __init__(self, project_dir: str | None = None):
         self.cwd = Path(project_dir) if project_dir else Path.cwd()
         self.pid = _project_id(self.cwd)
         self._load()
@@ -150,7 +150,7 @@ class CrossProjectMemory:
     - "Your naming convention in 3 previous projects was snake_case."
     """
 
-    def __init__(self, project_memory: ProjectMemory = None):
+    def __init__(self, project_memory: ProjectMemory | None = None):
         self.memory = project_memory or ProjectMemory()
         self.pid = self.memory.pid
         self.index_file = CROSS_MEMORY_DIR / 'cross_index.json'

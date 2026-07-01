@@ -122,7 +122,7 @@ class CorrectionLearner:
     def learn(
         self,
         user_message: str,
-        context: dict = None,
+        context: dict | None = None,
     ) -> dict | None:
         """Learn a correction from a user message.
 
@@ -284,7 +284,7 @@ class CorrectionLearner:
         except Exception:
             return False
 
-    def _infer_domain(self, message: str, context: dict = None) -> str:
+    def _infer_domain(self, message: str, context: dict | None = None) -> str:
         """Infer the domain of a correction from message content."""
         text = message.lower()
 

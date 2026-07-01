@@ -83,7 +83,7 @@ class PriorityQueue:
             :10
         ]
 
-    def pop_next(self) -> dict:
+    def pop_next(self) -> dict | None:
         """Get the highest priority task."""
         self._age_all()
         pending = [t for t in self.tasks if t["status"] == "pending"]
@@ -135,7 +135,7 @@ class PriorityQueue:
             f"Queue: {counts.get('pending', 0)} pending, "
             f"{counts.get('in_progress', 0)} in progress, "
             f"{counts.get('done', 0)} done | "
-            f"Top: {max(cats, key=cats.get) if cats else 'none'}"
+            f"Top: {max(cats, key=lambda k: cats.get(k, 0)) if cats else 'none'}"
         )
 
 
@@ -430,7 +430,7 @@ class SelfGovernor:
         )
 
     def assess(
-        self, health_findings: list[dict] = None, error_db=None, knowledge_graph=None
+        self, health_findings: list[dict] | None = None, error_db=None, knowledge_graph=None
     ) -> dict:
         """
         ASSESS phase: evaluate current state, find what needs attention.

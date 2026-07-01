@@ -47,7 +47,10 @@ from src.engine.log_mixin import LogMixin
 if TYPE_CHECKING:
     # Forward reference: produced by EvolutionPlanner.plan()
     # Full implementation pending; declared for type annotations.
-    class CyclePlan: ...
+    class CyclePlan:
+        pivot_key: str = ""
+        mission: str = ""
+        ...
 
 ADVERSARIAL_DIR = STATE_DIR / "adversarial_evolution"
 ADVERSARIAL_DIR.mkdir(exist_ok=True)
@@ -212,7 +215,7 @@ class AdversarialAgent(LogMixin):
     def challenge(
         self,
         cycle_plan: CyclePlan,
-        context: dict = None,
+        context: dict | None = None,
     ) -> CounterPlan:
         """
         Generate adversarial challenges against a CyclePlan.
@@ -904,14 +907,14 @@ class DialecticSynthesis:
     - Adds explicit mitigations for identified vulnerabilities
     """
 
-    def __init__(self, adversarial_agent: AdversarialAgent = None):
+    def __init__(self, adversarial_agent: AdversarialAgent | None = None):
         self._agent = adversarial_agent or AdversarialAgent()
 
     def synthesize(
         self,
         cycle_plan: CyclePlan,
         counter: CounterPlan,
-        context: dict = None,
+        context: dict | None = None,
     ) -> SynthesizedPlan:
         """
         Produce a synthesized plan from thesis + antithesis.
@@ -1014,7 +1017,7 @@ def get_synthesis_engine() -> DialecticSynthesis:
     return _synthesis_instance
 
 
-def review_plan(cycle_plan, context: dict = None) -> tuple:
+def review_plan(cycle_plan, context: dict | None = None) -> tuple:
     """
     Quick one-shot: challenge a plan and synthesize improvements.
 

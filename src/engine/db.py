@@ -215,7 +215,7 @@ def query_oracle_recent(limit: int = 10) -> list:
 
 # ═══ Decision persistence ═══
 
-def save_decision(chosen: str, alternatives: list = None, context: str = "",
+def save_decision(chosen: str, alternatives: list | None = None, context: str = "",
                   rationale: str = "", domain: str = "general", confidence: float = 0.5):
     """Record a non-trivial decision."""
     did = hashlib.md5(f"{chosen}:{datetime.now().isoformat()}".encode()).hexdigest()[:12]
@@ -234,7 +234,7 @@ def update_decision_outcome(did: str, outcome: str):
     db.execute("UPDATE decisions SET outcome = ? WHERE id = ?", (outcome, did))
     db.commit()
 
-def query_decisions(domain: str = None, limit: int = 10) -> list:
+def query_decisions(domain: str | None = None, limit: int = 10) -> list:
     """Query past decisions, optionally filtered by domain."""
     db = get_db()
     if domain:

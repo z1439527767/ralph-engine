@@ -235,13 +235,13 @@ def _discover_unused_symbols(file_path: Path) -> list[dict]:
     for kind, name, lineno in defs:
         try:
             from src.engine.lsp import SymbolIndex
-            refs = SymbolIndex().find_references(name)
+            refs = SymbolIndex().find_exact(name)
         except Exception:
             refs = []
         # Count references outside the defining file
         external_refs = [
             r for r in refs
-            if r.get("file", "") != rel_path
+            if r.filepath != rel_path
         ]
         if len(external_refs) <= 1:  # Possibly unused (0 refs) or barely used
             results.append({
@@ -428,7 +428,7 @@ def _explorer_on_post_tool(tool_name: str, tool_input: dict, result: str):
         cs["last_explored"] = discovery[:200]
         # Store in blackboard if available (will be picked up by context builder)
         try:
-            from src.blackboard import Blackboard
+            from src.blackboard import Blackboard  # pyright: ignore[reportMissingImports]
             Blackboard().post("curiosity_discovery", discovery, ttl=120)
         except Exception:
             pass

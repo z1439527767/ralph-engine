@@ -23,7 +23,7 @@ class MatrixCache:
         self._hits = 0
         self._misses = 0
 
-    def _key(self, task: str, files: list[str] = None) -> str:
+    def _key(self, task: str, files: list[str] | None = None) -> str:
         """Generate cache key from task + file list."""
         task_hash = hashlib.md5(task.encode()[:200]).hexdigest()[:12]
         if files:
@@ -36,7 +36,7 @@ class MatrixCache:
     def _path(self, key: str) -> Path:
         return CACHE_DIR / f"{key}.json"
 
-    def get(self, task: str, files: list[str] = None) -> dict | None:
+    def get(self, task: str, files: list[str] | None = None) -> dict | None:
         """Get cached result. Returns None if expired or missing."""
         key = self._key(task, files)
         p = self._path(key)
@@ -56,7 +56,7 @@ class MatrixCache:
             self._misses += 1
             return None
 
-    def set(self, task: str, result: dict, files: list[str] = None):
+    def set(self, task: str, result: dict, files: list[str] | None = None):
         """Cache a result."""
         key = self._key(task, files)
         data = {

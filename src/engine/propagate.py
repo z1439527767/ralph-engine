@@ -38,7 +38,7 @@ class PatternFix:
         self,
         name: str,
         search_regex: str,
-        replacement: str | Callable[[str, str], str],
+        replacement: str | Callable[[str, str], str] | None = None,
         *,
         file_glob: str = "**/*.py",
         root_dir: str | Path = ".",
@@ -237,10 +237,12 @@ def propagate(
                 new_line = pattern.replacement(
                     inst["match_text"], file_path
                 )
-            else:
+            elif pattern.replacement is not None:
                 new_line = re.sub(
                     pattern.search_regex, pattern.replacement, old_line
                 )
+            else:
+                continue  # no replacement defined; skip
 
             if new_line != old_line:
                 lines[line_idx] = new_line

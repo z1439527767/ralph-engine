@@ -28,6 +28,7 @@ import subprocess
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Optional
 
 from src.engine.config import STATE_DIR, safe_read_text
 
@@ -375,7 +376,7 @@ class AlertGenerator:
     Generates proactive, actionable warnings from detected spikes.
     """
 
-    def __init__(self, git_correlator: GitCorrelator = None):
+    def __init__(self, git_correlator: Optional[GitCorrelator] = None):
         self._git = git_correlator or GitCorrelator()
 
     def generate(self, spike: SpikeSignal) -> ProactiveAlert:

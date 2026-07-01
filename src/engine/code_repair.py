@@ -417,7 +417,7 @@ class CodeRepairer:
     # ═══ Main API ═══
 
     def diagnose(self, filepath: str, error_message: str,
-                 tool_name: str = "", tool_input: dict = None) -> RepairPlan:
+                 tool_name: str = "", tool_input: dict | None = None) -> RepairPlan:
         """Deep diagnosis: analyze error + code context → repair plan.
 
         Args:
@@ -1167,14 +1167,62 @@ class CodeRepairer:
         }]
 
     def _fix_file_not_found(self, error: str, filepath: str) -> list[dict]:
-        """Fix FileNotFoundError — suggest fixes."""
-        return [{
-            "file": filepath,
-            "description": "Add Path.mkdir(parents=True, exist_ok=True) before file write",
-            "action": "add_mkdir",
-            "old_string": "",
-            "new_string": "",
-        }]
+        """Fix FileNotFoundError — suggest context-specific fixes."""
+        steps = []
+        # Extract the missing path from error message if present
+        missing_path = ""
+        m = re.search(r"No such file or directory:\s*['\"]?([^'\"]+)['\"]?", error)
+        if m:
+            missing_path = m.group(1).strip()
+
+        if missing_path:
+            # Check if it's a directory path (ends with / or has no extension)
+            if missing_path.endswith(("/", "\\")) or "." not in Path(missing_path).name:
+                steps.append({
+                    "file": filepath,
+                    "description": (
+                        f"目录不存在: '{missing_path}'。"
+                        f"在写入前添加 Path('{missing_path}').mkdir(parents=True, exist_ok=True)"
+                    ),
+                    "action": "add_mkdir",
+                    "old_string": "",
+                    "new_string": "",
+                })
+            else:
+                steps.append({
+                    "file": filepath,
+                    "description": (
+                        f"文件不存在: '{missing_path}'。"
+                        f"检查路径是否正确，或确认文件已被创建"
+                    ),
+                    "action": "manual_review",
+                    "old_string": "",
+                    "new_string": "",
+                })
+        else:
+            # No specific path in error — give general advice
+            steps.append({
+                "file": filepath,
+                "description": (
+                    "FileNotFoundError: 操作前使用 Path.mkdir(parents=True, exist_ok=True) "
+                    "确保目录存在，或添加文件存在性检查"
+                ),
+                "action": "add_mkdir",
+                "old_string": "",
+                "new_string": "",
+            })
+
+        # Also check if error is from subprocess (tool execution failed)
+        if "No such file or directory: 'python'" in error or "No such file: python" in error:
+            steps.append({
+                "file": filepath,
+                "description": "Python 解释器路径问题：使用 sys.executable 代替 'python'",
+                "action": "manual_review",
+                "old_string": "",
+                "new_string": "",
+            })
+
+        return steps
 
     def _fix_indentation(self, content: str, filepath: str) -> list[dict]:
         """Fix IndentationError — tabs to spaces."""
@@ -1346,11 +1394,28 @@ class CodeRepairer:
                 path.write_text(content.replace("\t", "    "), encoding="utf-8")
                 modified = True
 
-        elif action == "manual_review":
-            return True  # Report as "applied" — expected no-op
-
         elif action == "verify_syntax":
             return self._verify_syntax(filepath)
+
+        # ── Advisory actions: no file modification, just guidance ──
+        # These are generated when the auto-fixer lacks confidence to
+        # modify code directly but wants to surface the suggestion.
+        elif action in (
+            "manual_review",
+            "add_mkdir",
+            "add_none_guard",
+            "dict_key_not_attr",
+            "add_hasattr_guard",
+            "use_dict_get",
+            "add_boundary_check",
+            "suggest_install",
+            "reorder_definition",
+            "extract_fstring_backslash",
+            "restore_backup",
+        ):
+            # These are advisory — nothing to modify, but not a failure.
+            # The repair system records them for human follow-up.
+            return True
 
         # ── Post-fix: verify syntax ──
         if modified and filepath.endswith(".py"):
@@ -1389,7 +1454,6 @@ class CodeRepairer:
                     best_line = i
 
         if best_line >= 0:
-            old_line = lines[best_line]
             new_line = new.split("\n")[0] if new else ""
             if action == "replace_all":
                 # Replace all similar occurrences
@@ -1625,6 +1689,58 @@ class CodeRepairer:
             )
         return "\n".join(lines)
 
+    # ═══ Ruff safe fix (merged from ruff_healer.py) ═══
+
+    RUFF_PATH = "ruff"
+
+    def ruff_safe_fix(self, filepath: str, timeout: int = 30) -> dict:
+        """Run ruff check --fix --safe as fast first-line repair.
+
+        Ruff fixes are sub-second, semantics-preserving:
+        - Remove unused imports (F401)
+        - Convert tabs to spaces (W191)
+        - Sort imports (I001)
+        - Remove unnecessary parens (UP034)
+
+        Returns {success, fixed, remaining, output}.
+        """
+        import subprocess as _sp
+        result = {"success": False, "fixed": 0, "remaining": [], "output": ""}
+        fp = Path(filepath)
+        if not fp.exists():
+            result["output"] = f"File not found: {filepath}"
+            return result
+        try:
+            r = _sp.run(
+                [self.RUFF_PATH, "check", "--fix", "--safe", str(fp)],
+                capture_output=True, text=True, encoding="utf-8",
+                errors="replace", timeout=timeout,
+            )
+            result["output"] = (r.stdout or "") + "\n" + (r.stderr or "")
+            result["fixed"] = (r.stdout or "").count(" FIXED ")
+            result["success"] = True
+        except _sp.TimeoutExpired:
+            result["output"] = f"ruff timed out after {timeout}s"
+            return result
+        except FileNotFoundError:
+            result["output"] = "ruff not installed (pip install ruff)"
+            return result
+        except Exception as e:
+            result["output"] = f"ruff error: {e}"
+            return result
+        # Check remaining
+        try:
+            r2 = _sp.run(
+                [self.RUFF_PATH, "check", str(fp)],
+                capture_output=True, text=True, encoding="utf-8",
+                errors="replace", timeout=timeout,
+            )
+            if r2.stdout:
+                result["remaining"] = r2.stdout.strip().splitlines()[:20]
+        except Exception:
+            pass
+        return result
+
     def stats(self) -> dict:
         """Return repair statistics."""
         total = len(self._repair_history)
@@ -1647,31 +1763,106 @@ _ralph = None
 # ── Error pattern detection for on_post_tool ──
 
 # Only match real Python traceback patterns, not narrative descriptions
-# Avoid matching "Error: ..." in natural language (too many false positives)
-_ERROR_SIGNATURES = [
+# STRONG error signatures: these are definitive — a real traceback or tool error.
+# They do NOT produce false positives on source code reads.
+_STRONG_ERROR_SIGNATURES = [
     r'Traceback\s*\(most recent call last\)',
     r'File\s+"[^"]+",\s+line\s+\d+,\s+in\s+\w+',
-    r'SyntaxError:', r'NameError:', r'TypeError:', r'AttributeError:',
-    r'IndexError:', r'KeyError:', r'ImportError:', r'ModuleNotFoundError:',
-    r'FileNotFoundError:', r'IndentationError:', r'UnicodeDecodeError:',
-    r'AssertionError:',
     # Subprocess-sourced errors (from tool output with ERROR: prefix)
     r'^ERROR:\s+(?:Failed|Command|ModuleNotFoundError|SyntaxError)',
     r'ERROR:\s+\'NoneType\' object has no attribute',
 ]
 
+# WEAK error signatures: these can appear in source code (e.g., "except FileNotFoundError:").
+# They MUST be validated with additional context to avoid false positives.
+# Pattern: (regex, context_check_fn_name)
+_WEAK_ERROR_SIGNATURES = [
+    r'SyntaxError:',
+    r'NameError:',
+    r'TypeError:',
+    r'AttributeError:',
+    r'IndexError:',
+    r'KeyError:',
+    r'ImportError:',
+    r'ModuleNotFoundError:',
+    r'FileNotFoundError:',
+    r'IndentationError:',
+    r'UnicodeDecodeError:',
+    r'AssertionError:',
+]
+
+
+def _is_real_error_context(result: str, match: re.Match) -> bool:
+    """Check if a bare ErrorType: match is a real error, not source code.
+
+    Source code patterns like "except FileNotFoundError:" should NOT trigger.
+    Real errors have: a traceback nearby, a raise statement, or an error
+    description after the colon.
+    """
+    # Get the full matched line
+    line_start = result.rfind('\n', 0, match.start()) + 1
+    line_end = result.find('\n', match.end())
+    if line_end == -1:
+        line_end = len(result)
+    full_line = result[line_start:line_end]
+
+    # Exclude: comment lines
+    if full_line.strip().startswith('#'):
+        return False
+
+    # Exclude: "except ErrorType:" or "except ErrorType as e:"
+    if re.match(r'\s*except\s+\w+', full_line):
+        return False
+
+    # Accept: "raise ErrorType(...)" — strip trailing colon from pattern
+    error_name = match.group().rstrip(':')
+    if re.search(r'\braise\s+' + re.escape(error_name) + r'\b', full_line):
+        return True
+
+    # Accept: error has a message after it (e.g. "FileNotFoundError: [Errno 2] ...")
+    after_colon = result[match.end():match.end() + 30]
+    if after_colon.strip() and not after_colon.strip().startswith('#'):
+        return True
+
+    # Accept: preceded by a traceback File line within the last 5 lines
+    before = result[:match.start()]
+    recent_lines = before.split('\n')[-5:]
+    for line in recent_lines:
+        if re.search(r'File\s+"[^"]+",\s+line\s+\d+', line):
+            return True
+
+    # Default: no context evidence → likely source code → reject
+    return False
+
 
 def _has_error_pattern(result: str) -> bool:
-    """Fast check: does result contain a recognizable ERROR traceback signature?
+    """Check if result contains a recognizable ERROR traceback signature.
 
-    Now stricter: only matches real Python traceback lines or subprocess
-    ERROR: lines that start with ERROR: followed by a known failure keyword.
-    Avoids false-positives on "Error: something bad might happen" narratives.
+    Two-tier detection:
+    1. STRONG signatures (traceback, File lines, tool ERROR: prefix) → immediate True.
+       These never produce false positives on source code reads.
+    2. WEAK signatures (bare ErrorType:) → require context validation via
+       _is_real_error_context() to exclude source code patterns like
+       "except FileNotFoundError:".
+
+    This prevents the notorious false-positive cascade where reading a .py file
+    triggers auto-repair because the file contains "except FileNotFoundError:".
     """
     if not result or not isinstance(result, str):
         return False
-    return any(re.search(p, result, re.IGNORECASE | re.MULTILINE)
-               for p in _ERROR_SIGNATURES)
+
+    # Tier 1: Strong signatures — definitive
+    for p in _STRONG_ERROR_SIGNATURES:
+        if re.search(p, result, re.IGNORECASE | re.MULTILINE):
+            return True
+
+    # Tier 2: Weak signatures — need context validation
+    for p in _WEAK_ERROR_SIGNATURES:
+        for m in re.finditer(p, result, re.IGNORECASE | re.MULTILINE):
+            if _is_real_error_context(result, m):
+                return True
+
+    return False
 
 
 def _extract_file_from_error(error_message: str) -> str:
@@ -1815,59 +2006,6 @@ def _on_post_tool(tool_name: str, tool_input: dict, result: str):
 
     except Exception:
         pass  # Auto-repair must never crash the main loop
-
-
-    # ═══ Ruff safe fix (merged from ruff_healer.py) ═══
-
-    RUFF_PATH = "ruff"
-
-    def ruff_safe_fix(self, filepath: str, timeout: int = 30) -> dict:
-        """Run ruff check --fix --safe as fast first-line repair.
-
-        Ruff fixes are sub-second, semantics-preserving:
-        - Remove unused imports (F401)
-        - Convert tabs to spaces (W191)
-        - Sort imports (I001)
-        - Remove unnecessary parens (UP034)
-
-        Returns {success, fixed, remaining, output}.
-        """
-        import subprocess as _sp
-        result = {"success": False, "fixed": 0, "remaining": [], "output": ""}
-        fp = Path(filepath)
-        if not fp.exists():
-            result["output"] = f"File not found: {filepath}"
-            return result
-        try:
-            r = _sp.run(
-                [self.RUFF_PATH, "check", "--fix", "--safe", str(fp)],
-                capture_output=True, text=True, encoding="utf-8",
-                errors="replace", timeout=timeout,
-            )
-            result["output"] = (r.stdout or "") + "\n" + (r.stderr or "")
-            result["fixed"] = (r.stdout or "").count(" FIXED ")
-            result["success"] = True
-        except _sp.TimeoutExpired:
-            result["output"] = f"ruff timed out after {timeout}s"
-            return result
-        except FileNotFoundError:
-            result["output"] = "ruff not installed (pip install ruff)"
-            return result
-        except Exception as e:
-            result["output"] = f"ruff error: {e}"
-            return result
-        # Check remaining
-        try:
-            r2 = _sp.run(
-                [self.RUFF_PATH, "check", str(fp)],
-                capture_output=True, text=True, encoding="utf-8",
-                errors="replace", timeout=timeout,
-            )
-            if r2.stdout:
-                result["remaining"] = r2.stdout.strip().splitlines()[:20]
-        except Exception:
-            pass
-        return result
 
 
 RALPH_HOOKS = {

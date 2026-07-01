@@ -23,7 +23,7 @@ PYTEST_TIMEOUT = 120  # max seconds for test suites
 MAX_OUTPUT = 12000  # max chars to return
 PYTHON = "python"
 
-def _run(cmd: list[str], timeout: int = EXEC_TIMEOUT, cwd: str = None) -> tuple[int, str, str]:
+def _run(cmd: list[str], timeout: int = EXEC_TIMEOUT, cwd: str | None = None) -> tuple[int, str, str]:
     """Run a command. Returns (returncode, stdout, stderr)."""
     try:
         r = subprocess.run(
@@ -113,9 +113,9 @@ def run_python_expr(expression: str, timeout: int = 15) -> str:
 # ═══════════════════════════════════════════════════════════════════
 
 def run_pytest(
-    path: str = None,
-    markers: str = None,
-    keywords: str = None,
+    path: str | None = None,
+    markers: str | None = None,
+    keywords: str | None = None,
     verbose: bool = True,
     max_failures: int = 10,
     timeout: int = PYTEST_TIMEOUT,
@@ -166,7 +166,7 @@ def run_pytest(
 
     return "\n".join(parts)
 
-def run_pytest_failed(path: str = None, timeout: int = PYTEST_TIMEOUT) -> str:
+def run_pytest_failed(path: str | None = None, timeout: int = PYTEST_TIMEOUT) -> str:
     """Run only previously-failed tests (--lf)."""
     cmd = [PYTHON, "-m", "pytest", "--lf", "-v", "--tb=short"]
     if path:
@@ -278,7 +278,7 @@ def run_module(module_path: str, args: str = "", timeout: int = 30) -> str:
 # Coverage
 # ═══════════════════════════════════════════════════════════════════
 
-def run_coverage(path: str = None, timeout: int = 180) -> str:
+def run_coverage(path: str | None = None, timeout: int = 180) -> str:
     """Run pytest with coverage report (requires pytest-cov)."""
     cmd = [
         PYTHON,
@@ -310,6 +310,7 @@ def check_syntax(filepath: str) -> str:
     output concatenation (13x NoneType recurrence pattern).
     Returns 'OK' or error message."""
     errors = []
+    code = ""
     try:
         code = safe_read_text(filepath)
         if code is None:
@@ -348,7 +349,7 @@ def check_imports(module_dotted: str) -> str:
 # Batch syntax check
 # ═══════════════════════════════════════════════════════════════════
 
-def check_project_syntax(root_dir: str = None) -> str:
+def check_project_syntax(root_dir: str | None = None) -> str:
     """Batch compile-check all Python files in a directory.
 
     Returns summary of files checked and any errors found.

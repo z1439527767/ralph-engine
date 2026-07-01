@@ -28,7 +28,7 @@ class MemoryLayer:
     """One layer of the 5-layer memory system."""
 
     def __init__(self, level: int, name: str, retention_days: int,
-                 compressible: bool, file_path: Path = None):
+                 compressible: bool, file_path: Path | None = None):
         self.level = level
         self.name = name
         self.retention_days = retention_days
@@ -131,7 +131,7 @@ class MemoryConsolidator:
         # L1: Build keyword index
         self._rebuild_keyword_index()
 
-    def ingest_error(self, error_msg: str, fix: str, files: list[str] = None):
+    def ingest_error(self, error_msg: str, fix: str, files: list[str] | None = None):
         """Record an error and its fix."""
         self.layers[2].add({
             'type': 'error_pattern',
@@ -177,7 +177,7 @@ class MemoryConsolidator:
         return facts
 
     @staticmethod
-    def _extract_keywords(text: str) -> list[str]:
+    def _extract_keywords(text: str) -> list[tuple]:
         """Extract meaningful keywords from text."""
         words = re.findall(r'\b[a-zA-Z一-鿿]{3,}\b', text.lower())
         stopwords = {
@@ -238,7 +238,7 @@ class MemoryConsolidator:
 
     # ═══ Query ═══
 
-    def query(self, text: str, layer: int = None) -> list[dict]:
+    def query(self, text: str, layer: int | None = None) -> list[dict]:
         """Query memory layers for relevant information."""
         results = []
         layers_to_query = [layer] if layer is not None else [0, 1, 2, 3]

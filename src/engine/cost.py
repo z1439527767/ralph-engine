@@ -51,7 +51,7 @@ class CostTracker:
             'updated': datetime.now().isoformat()
         }, indent=2))
 
-    def record(self, messages_sent: int, response_text: str, response_json: dict = None):
+    def record(self, messages_sent: int, response_text: str, response_json: dict | None = None):
         """Estimate tokens and cost from a single LLM call."""
         # Estimate input: ~100 chars per message (typical for code context)
         input_chars = messages_sent * 100

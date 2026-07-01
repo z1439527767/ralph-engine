@@ -12,7 +12,7 @@ from pathlib import Path
 from src.engine.config import safe_read_text
 
 
-def _run(cmd: list[str], cwd: str = None, timeout: int = 30) -> tuple[int, str, str]:
+def _run(cmd: list[str], cwd: str | None = None, timeout: int = 30) -> tuple[int, str, str]:
     """Run a git command. Returns (returncode, stdout, stderr)."""
     try:
         r = subprocess.run(
@@ -45,7 +45,7 @@ def git_status(porcelain: bool = True) -> str:
         return "ERROR: git status failed: " + stderr
     return stdout if stdout else "(clean working tree)"
 
-def git_diff(filepath: str = None, staged: bool = False) -> str:
+def git_diff(filepath: str | None = None, staged: bool = False) -> str:
     """Show working tree diff or staged diff."""
     cmd = ["diff"]
     if staged:
@@ -64,7 +64,7 @@ def git_diff_stat() -> str:
         return "ERROR: " + stderr
     return stdout[:3000] if stdout else "(no changes)"
 
-def git_log(max_count: int = 10, oneline: bool = True, filepath: str = None) -> str:
+def git_log(max_count: int = 10, oneline: bool = True, filepath: str | None = None) -> str:
     """Show recent commits."""
     cmd = ["log", "-" + str(max_count)]
     if oneline:
@@ -304,6 +304,8 @@ def git_undo_safeedit_backup(filepath: str) -> str:
     latest = backups[0]
     try:
         content = safe_read_text(latest)
+        if content is None:
+            return "ERROR: failed to read backup: " + str(latest)
         Path(filepath).write_text(content, encoding="utf-8")
         ts = datetime.fromtimestamp(latest.stat().st_mtime).strftime("%Y-%m-%d %H:%M:%S")
         return (
@@ -312,7 +314,7 @@ def git_undo_safeedit_backup(filepath: str) -> str:
     except Exception as e:
         return "ERROR: restore failed: " + str(e)
 
-def git_list_safeedit_backups(filepath: str = None) -> str:
+def git_list_safeedit_backups(filepath: str | None = None) -> str:
     """List available SafeEdit backups."""
     backup_dir = Path.home() / ".ralph" / "safeedit_backups"
     if not backup_dir.exists():

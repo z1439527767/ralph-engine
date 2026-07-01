@@ -214,7 +214,7 @@ def extract_function(
     start_line: int,
     end_line: int,
     new_func_name: str,
-    params: list[str] = None,
+    params: list[str] | None = None,
     dry_run: bool = False,
 ) -> dict:
     """

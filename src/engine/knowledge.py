@@ -19,6 +19,7 @@ import re
 from collections import defaultdict
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Optional
 
 from src.engine.config import STATE_DIR, safe_read_text
 
@@ -52,7 +53,7 @@ class KnowledgeGraph:
         if not f.exists():
             return
         try:
-            d = json.loads(safe_read_text(f))
+            d = json.loads(safe_read_text(f) or "{}")
             self.nodes = d.get("nodes", {})
             self.edges = d.get("edges", [])
         except Exception:
@@ -66,7 +67,7 @@ class KnowledgeGraph:
 
     # ═══ Node Management ═══
 
-    def add_node(self, node_type: str, label: str, data: dict = None) -> str:
+    def add_node(self, node_type: str, label: str, data: dict | None = None) -> str:
         """Add a node. Returns node_id."""
         node_id = hashlib.md5(f"{node_type}:{label}".encode()).hexdigest()[:12]
 
@@ -89,7 +90,7 @@ class KnowledgeGraph:
         self.save()
         return node_id
 
-    def find_nodes(self, node_type: str = None, query: str = None) -> list[dict]:
+    def find_nodes(self, node_type: str | None = None, query: str | None = None) -> list[dict]:
         """Find nodes by type and/or label query."""
         results = []
         for nid, node in self.nodes.items():
@@ -122,7 +123,7 @@ class KnowledgeGraph:
         return False
 
     def add_edge(
-        self, source: str, target: str, edge_type: str, weight: float = 1.0, data: dict = None
+        self, source: str, target: str, edge_type: str, weight: float = 1.0, data: dict | None = None
     ) -> str:
         """Add a directed edge between two nodes. Returns edge_id.
 
@@ -208,7 +209,7 @@ class KnowledgeGraph:
         return tl[-1]
 
     def get_edges(
-        self, source: str = None, target: str = None, edge_type: str = None
+        self, source: str | None = None, target: str | None = None, edge_type: str | None = None
     ) -> list[dict]:
         """Query edges with optional filters."""
         results = []
@@ -227,7 +228,7 @@ class KnowledgeGraph:
     # ═══ Learning ═══
 
     def learn_from_error(
-        self, error_msg: str, root_cause: str, fix: str, affected_files: list[str] = None
+        self, error_msg: str, root_cause: str, fix: str, affected_files: list[str] | None = None
     ):
         """Learn a causal chain from an error."""
         # Error node
@@ -252,6 +253,10 @@ class KnowledgeGraph:
             file_id = self._ensure_file_node(fp)
             self.add_edge(file_id, err_id, "triggers", weight=0.5)
 
+        # Auto-compound: extract abstract principles when evidence accumulates
+        from .compound import auto_compound_if_ready
+        auto_compound_if_ready(self)
+
     def learn_from_code(self, filepath: str):
         """Learn structure from a code file."""
         path = Path(filepath)
@@ -261,8 +266,10 @@ class KnowledgeGraph:
         file_id = self._ensure_file_node(filepath)
 
         try:
-            content = safe_read_text(path)
+            content: str | None = safe_read_text(path)
         except Exception:
+            return
+        if content is None:
             return
 
         # Extract functions
@@ -290,10 +297,31 @@ class KnowledgeGraph:
 
     # ═══ Insights ═══
 
-    def most_connected(self, node_type: str = None, top_n: int = 10) -> list[dict]:
+    @property
+    def stats(self) -> dict:
+        """Lazy computed statistics."""
+        nodes = self.nodes
+        edges = self.edges
+        n = len(nodes)
+        e = len(edges)
+        # Count unique node/edge types
+        node_types = len({nd.get("type", "?") for nd in nodes.values()})
+        edge_types = len({ed.get("type", "?") for ed in edges})
+        # Simple density: actual edges / max possible (n*(n-1) for directed)
+        max_edges = n * (n - 1) if n > 1 else 1
+        density = round(e / max_edges, 4) if max_edges > 0 else 0.0
+        return {
+            "total_nodes": n,
+            "node_types": node_types,
+            "total_edges": e,
+            "edge_types": edge_types,
+            "density": density,
+        }
+
+    def most_connected(self, node_type: str | None = None, top_n: int = 10) -> list[dict]:
         """Find the most connected nodes (hub detection)."""
-        in_degree = defaultdict(int)
-        out_degree = defaultdict(int)
+        in_degree: defaultdict[str, float] = defaultdict(int)
+        out_degree: defaultdict[str, float] = defaultdict(int)
 
         for e in self.edges:
             out_degree[e["source"]] += e.get("weight", 1)
@@ -470,7 +498,7 @@ class KnowledgeGraph:
 
         return "\n".join(lines)
 
-    def find_causal_chains(self, start_error: str = None) -> list[list[str]]:
+    def find_causal_chains(self, start_error: str | None = None) -> list[list[str]]:
         """Find cause → error → fix chains."""
         chains = []
         visited_nodes = set()
@@ -658,6 +686,26 @@ class KnowledgeGraph:
             "density": round(len(self.edges) / max(len(self.nodes) * (len(self.nodes) - 1), 1), 4),
         }
 
+    # ═══ Knowledge Compounding: Abstraction Layer ═══
+    # When 3+ fix nodes share keywords, auto-generate a "principle" node
+    # that abstracts the common pattern. Principles enable cross-domain transfer.
+    # This is AGI Stage 1: flat error→fix pairs → hierarchical principle→evidence chains.
+
+    def compound_knowledge(self, min_cluster_size: int = 3) -> list[dict]:
+        """Abstract principles from clusters of related fixes. See compound.py."""
+        from .compound import compound_knowledge as _ck
+        return _ck(self, min_cluster_size)
+
+    def apply_principle(self, problem: str) -> list[dict]:
+        """Find relevant principles and derive concrete fix suggestions."""
+        from .compound import apply_principle as _ap
+        return _ap(self, problem)
+
+    def render_principles(self) -> str:
+        """Render all abstract principles as a readable report."""
+        from .compound import render_principles as _rp
+        return _rp(self)
+
     # ═══ Time-Aware Queries ═══
 
     def hot_edges(self, top_n: int = 10, min_hits: int = 3, days: int = 7) -> list[dict]:
@@ -754,7 +802,7 @@ class KnowledgeGraph:
 
         now = datetime.now()
         # Bin hits by day (last 28 days)
-        bins = defaultdict(int)
+        bins: defaultdict[int, int] = defaultdict(int)
         for t in tl:
             try:
                 ts = datetime.fromisoformat(t[:19])
@@ -800,7 +848,7 @@ class KnowledgeGraph:
         now = datetime.now()
 
         # Bin hits by day (last 30 days)
-        bins = defaultdict(int)
+        bins: defaultdict[int, int] = defaultdict(int)
         for t in tl:
             try:
                 ts = datetime.fromisoformat(t[:19])
@@ -1101,9 +1149,9 @@ class KnowledgeGraph:
 
     def get_edges_with_decay(
         self,
-        source: str = None,
-        target: str = None,
-        edge_type: str = None,
+        source: str | None = None,
+        target: str | None = None,
+        edge_type: str | None = None,
         min_health: float = 0.0,
     ) -> list[dict]:
         """
@@ -1562,7 +1610,7 @@ class AnalogyEngine:
         self.templates = STRUCTURAL_TEMPLATES
         self.match_log: list[dict] = []
 
-    def match(self, problem: str, kg: "KnowledgeGraph" = None) -> list[dict]:
+    def match(self, problem: str, kg: Optional["KnowledgeGraph"] = None) -> list[dict]:
         """
         Match a problem against all 8 structural templates.
         Returns ranked analogue matches.
@@ -1627,7 +1675,7 @@ class AnalogyEngine:
             pass
         return min(count, 5)  # Cap at 5 to avoid over-weighting
 
-    def transfer_fix(self, problem: str, kg: "KnowledgeGraph" = None) -> dict:
+    def transfer_fix(self, problem: str, kg: Optional["KnowledgeGraph"] = None) -> dict:
         """
         Find the best-matching template and return a fix transfer.
         The key capability: "We've seen this structural shape before.
@@ -1659,12 +1707,12 @@ class AnalogyEngine:
             "matched_because": best["matched_indicators"][:4],
         }
 
-    def match_all(self, problem: str, kg: "KnowledgeGraph" = None) -> dict:
+    def match_all(self, problem: str, kg: Optional["KnowledgeGraph"] = None) -> dict:
         """Full analogy report: all 8 templates scored."""
         scores = []
         problem_lower = problem.lower()
         for template in self.templates:
-            score = sum(1 for ind in template["indicators"] if ind.lower() in problem_lower)
+            score: float = sum(1 for ind in template["indicators"] if ind.lower() in problem_lower)
             score += sum(0.5 for sig in template["signature"] if sig.lower() in problem_lower)
             scores.append(
                 {

@@ -538,7 +538,7 @@ class LayeredEmbedding:
             lines.append(f"- [H{entry.get('hits',0)}] {action} ({trigger})")
         return "\n".join(lines)
 
-    def query(self, error_type: str = None, keyword: str = None, max_n: int = 10) -> list[dict]:
+    def query(self, error_type: str | None = None, keyword: str | None = None, max_n: int = 10) -> list[dict]:
         """Search all tiers for matching rules. L1 first, then L2, then L3."""
         results = []
         for tier in (1, 2, 3):

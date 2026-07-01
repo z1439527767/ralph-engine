@@ -6,7 +6,7 @@ class SymbolIndexBone(ABC):
     """Code symbol index for go-to-definition, find-references."""
 
     @abstractmethod
-    def build(self, root_dir: str = None):
+    def build(self, root_dir: str | None = None):
         """Index all source files in a directory."""
         ...
 

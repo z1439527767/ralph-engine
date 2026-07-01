@@ -119,7 +119,7 @@ class ContextCache:
     """LRU cache for expensive tool results (reads, searches, web fetches)."""
 
     def __init__(self, max_size: int = 100, ttl_seconds: int = 300):
-        self.cache = OrderedDict()
+        self.cache: OrderedDict[str, dict] = OrderedDict()
         self.max_size = max_size
         self.ttl_seconds = ttl_seconds
         self.hits: int = 0
@@ -130,7 +130,7 @@ class ContextCache:
         raw = f"{tool_name}:{json.dumps(tool_input, sort_keys=True)}"
         return hashlib.md5(raw.encode()).hexdigest()
 
-    def get(self, tool_name: str, tool_input: dict) -> str:
+    def get(self, tool_name: str, tool_input: dict) -> str | None:
         """Get cached result if available and fresh."""
         key = self._key(tool_name, tool_input)
         if key in self.cache:

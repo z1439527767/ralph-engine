@@ -455,7 +455,9 @@ class RegressionTests(TestSuite):
             import importlib
 
             for mod in ["src.engine.core", "src.engine.brain", "src.engine.evolve"]:
-                importlib.reload(sys.modules.get(mod, __import__(mod)))
+                mod_obj = sys.modules.get(mod)
+                if mod_obj is not None:
+                    importlib.reload(mod_obj)
             t.passed = True
             t.output = f"Imported in {(time.time() - start) * 1000:.0f}ms"
         except Exception as e:

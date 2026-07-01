@@ -135,7 +135,7 @@ class GoalEngine:
             if age > max_age_minutes and all(sg["status"] == "pending" for sg in g.sub_goals):
                 stale_ids.append(gid)
         for gid in stale_ids:
-            self.close(gid, success=False, evidence="Auto-purged: stale with no progress")
+            self.verify_and_close(gid, success=False, evidence="Auto-purged: stale with no progress")
 
     # ── Hook-noise patterns: goal titles that are engine-internal echo ──
     _HOOK_NOISE_PREFIXES = (
@@ -157,7 +157,7 @@ class GoalEngine:
                     noise_ids.append(gid)
                     break
         for gid in noise_ids:
-            self.close(gid, success=False, evidence="Auto-purged: hook noise goal")
+            self.verify_and_close(gid, success=False, evidence="Auto-purged: hook noise goal")
 
     def context_injection(self) -> str:
         if not self.active:

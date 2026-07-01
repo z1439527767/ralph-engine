@@ -18,6 +18,7 @@ import re
 from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from src.engine.config import PROJECT_ROOT, STATE_DIR, safe_read_text
 from src.engine.terminal_style import _C as _ANSI
@@ -155,7 +156,7 @@ class DesignIntent:
         if not path.exists():
             return {'error': f'Not found: {path}'}
         try:
-            content = safe_read_text(path)
+            content = safe_read_text(path) or ""
         except Exception as e:
             return {'error': str(e)}
         lines = content.split('\n')
@@ -383,7 +384,7 @@ class DesignIntent:
             cats = {s['category'] for s in r['signals']}
             content = ''
             try:
-                content = safe_read_text(r['file'])
+                content = safe_read_text(r['file']) or ''
             except Exception:
                 pass
             if not content.strip():
@@ -511,9 +512,9 @@ class DesignIntent:
             return {'agrees': True, 'archetype': 'unknown',
                     'warnings': [], 'question': ''}
 
-        archetypes = inf.get('archetypes', [])
+        archetypes: list[dict[str, Any]] = inf.get('archetypes', [])  # type: ignore[assignment]
         primary = archetypes[0] if archetypes else None
-        primary_id = primary['id'] if primary else 'unknown'
+        primary_id: str = primary.get('id', 'unknown') if primary else 'unknown'
 
         # --- Extract signals being removed vs added ---
         old_cats = set()
@@ -546,7 +547,8 @@ class DesignIntent:
                 direction_change = True
 
         # --- Rule 2: Adding blocking patterns to a file with async signals ---
-        file_cats = {s['category'] for s in inf.get('signals', [])}
+        signals_list: list[dict[str, str]] = inf.get('signals', [])  # type: ignore[assignment]
+        file_cats = {s.get('category', '') for s in signals_list}
         if 'concurrency' in file_cats or 'async' in str(inf.get('signals', [])):
             blocking_added = any(
                 cat == 'concurrency' and 'ThreadPool' in intent
@@ -585,7 +587,7 @@ class DesignIntent:
         # --- Synthesize the question ---
         question = ''
         if direction_change:
-            label = primary['label'] if primary else 'unknown'
+            label: str = primary.get('label', 'unknown') if primary else 'unknown'
             question = (
                 f"[design-intent] This file is classified as '{label}'. "
                 f"Your edit appears to CHANGE its design direction "
@@ -594,22 +596,23 @@ class DesignIntent:
                 f"or should this edit preserve the original intent?"
             )
         elif warnings:
+            archetype_label: str = primary.get('label', 'unknown') if primary else 'unknown'
             question = (
                 f"[design-intent] File archetype: "
-                f"{primary['label'] if primary else 'unknown'}. "
+                f"{archetype_label}. "
                 f"Note: {'; '.join(warnings[:2])}"
             )
 
         return {
             'agrees': not direction_change,
-            'archetype': primary['label'] if primary else 'unknown',
+            'archetype': primary.get('label', 'unknown') if primary else 'unknown',
             'warnings': warnings,
             'question': question,
         }
 
     # ═══ Project-wide Archaeology ═══
 
-    def scan_project(self, root_dir: str = None) -> dict:
+    def scan_project(self, root_dir: str | None = None) -> dict:
         """
         Scan an entire project and produce a design intent MAP.
 

@@ -173,7 +173,7 @@ def _perceive(user_input: str, ctx_parts: list):
             # Also feed the evaluation into intuition for learning
             if user_input and len(user_input.strip()) > 8:
                 eval_result = cm.evaluate(user_input)
-                if hasattr(_ralph, 'intuition') and eval_result.get("recommendation"):
+                if _ralph is not None and hasattr(_ralph, 'intuition') and eval_result.get("recommendation"):
                     _ralph.intuition.learn(
                         user_input[:80],
                         f"matrix:{eval_result['recommendation']} "

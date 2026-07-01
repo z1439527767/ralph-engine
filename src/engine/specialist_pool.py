@@ -29,7 +29,6 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
-from pathlib import Path
 
 from src.engine.config import STATE_DIR
 
@@ -97,7 +96,7 @@ SPECIALIST_CONTRACTS = {
 class SpecialistTask:
     """A single specialist task with contract and budget."""
 
-    def __init__(self, role: str, task: str, inputs: dict = None,
+    def __init__(self, role: str, task: str, inputs: dict | None = None,
                  max_iterations: int = 3):
         self.role = role
         self.task = task[:500]

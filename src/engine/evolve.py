@@ -59,7 +59,7 @@ class SelfHealer:
             "ParserError" in error_msg or "unexpected token" in error_msg
         ):
             try:
-                content = safe_read_text(path)
+                content = safe_read_text(path) or ""
                 path.write_text(content, encoding="utf-8")
                 return {"fixed": True, "action": "fixed UTF-8 encoding (BOM removed)"}
             except Exception:
@@ -70,7 +70,7 @@ class SelfHealer:
             "trailing comma" in error_msg.lower() or "Expecting" in error_msg
         ):
             try:
-                text = safe_read_text(path)
+                text = safe_read_text(path) or ""
                 fixed = re.sub(r",\s*([}\]])", r"\1", text)
                 if fixed != text:
                     path.write_text(fixed)
@@ -99,7 +99,7 @@ class SelfHealer:
         # Heal 5: Missing import — auto-add common patterns
         if path.suffix == ".py" and "NameError" in error_msg:
             try:
-                content = safe_read_text(path)
+                content = safe_read_text(path) or ""
                 name = re.search(r"name '(\w+)' is not defined", error_msg)
                 if name:
                     missing = name.group(1)
@@ -137,7 +137,7 @@ class SelfHealer:
         # Heal 6: IndentationError — fix mixed tabs and spaces
         if path.suffix == ".py" and "IndentationError" in error_msg:
             try:
-                content = safe_read_text(path)
+                content = safe_read_text(path) or ""
                 if "\t" in content:
                     # Convert all tabs to 4 spaces
                     fixed = content.replace("\t", "    ")
@@ -150,7 +150,7 @@ class SelfHealer:
         # Heal 7: Missing colon after def/class/if/for/while/try/except
         if path.suffix == ".py" and "SyntaxError" in error_msg and ":" in error_msg:
             try:
-                content = safe_read_text(path)
+                content = safe_read_text(path) or ""
                 # Find def/class lines missing colon
                 fixed = re.sub(
                     r"^(\s*(?:def|class|if|elif|for|while|try|except|finally|with)\s+[^:#\n]+?)(\s*)$",
@@ -179,7 +179,7 @@ class SelfHealer:
         # Heal 8: Trailing whitespace (common lint issue)
         if path.suffix == ".py":
             try:
-                content = safe_read_text(path)
+                content = safe_read_text(path) or ""
                 fixed = re.sub(r"[ \t]+$", "", content, flags=re.MULTILINE)
                 # Also fix trailing blank lines (keep exactly one at end)
                 fixed = fixed.rstrip("\n") + "\n"
@@ -192,7 +192,7 @@ class SelfHealer:
         # Heal 9: Bare except → except Exception
         if path.suffix == ".py" and "bare except" in error_msg.lower():
             try:
-                content = safe_read_text(path)
+                content = safe_read_text(path) or ""
                 fixed = re.sub(r"except\s*:", "except Exception:", content)
                 if fixed != content:
                     path.write_text(fixed)
@@ -203,7 +203,7 @@ class SelfHealer:
         # Heal 10: Missing f-prefix on f-string
         if path.suffix == ".py" and "SyntaxError" in error_msg:
             try:
-                content = safe_read_text(path)
+                content = safe_read_text(path) or ""
                 # Find {var} patterns in strings without f prefix
                 fixed = re.sub(
                     r"(?<![fF])(['\"])([^'\"]*?\{[^}]+?\}[^'\"]*?)\1", r"f\1\2\1", content
@@ -279,7 +279,7 @@ class SelfModify:
 
         # 1. Read current content
         try:
-            current = safe_read_text(path)
+            current = safe_read_text(path) or ""
         except Exception as e:
             return {"success": False, "error": f"read failed: {e}"}
 
@@ -385,7 +385,7 @@ class SkillCrystallizer:
     def _load(self):
         if self.skills_file.exists():
             try:
-                self.skills = json.loads(safe_read_text(self.skills_file))
+                self.skills = json.loads(safe_read_text(self.skills_file) or "{}")
             except Exception:
                 pass
 
@@ -503,7 +503,7 @@ class SelfEvolution:
     def _load_patterns(self) -> dict:
         if self.rules_file.exists():
             try:
-                return json.loads(safe_read_text(self.rules_file))
+                return json.loads(safe_read_text(self.rules_file) or "{}")
             except Exception:
                 pass
         return {}
@@ -711,7 +711,7 @@ class ModelRouter:
 
         self.presets = MODEL_PRESETS
 
-    def route(self, user_input: str, task_context: dict = None) -> dict:
+    def route(self, user_input: str, task_context: dict | None = None) -> dict:
         """
         Determine the best model for a given task.
 

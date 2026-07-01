@@ -57,32 +57,6 @@ class DecisionArchive:
         }
         return entry
 
-
-# ── Hook registration ──
-_archive: "DecisionArchive | None" = None
-
-
-def _archive_on_post_edit(tool_name: str, tool_input: dict, result: str):
-    """Record non-trivial edit decisions for cross-project pattern matching."""
-    global _archive
-    if _archive is None:
-        _archive = DecisionArchive()
-    fp = tool_input.get("file_path", "")
-    old = tool_input.get("old_string", "")
-    new = tool_input.get("new_string", "") or tool_input.get("content", "")
-    if old and new and len(new) > 20:
-        entry = _archive.record(
-            chosen=f"{tool_name} on {fp}",
-            alternatives=["Write new file", "Defer change"],
-            context=f"Replacing: {old[:100]}",
-            rationale=f"New: {new[:100]}",
-            domain="code_edit",
-        )
-
-        with open(_archive._file(), 'a', encoding='utf-8') as fh:
-            fh.write(json.dumps(entry, ensure_ascii=False) + '\n')
-        return entry['id']
-
     def close(self, did, success, actual=''):
         p = {
             'patch': did,
@@ -359,7 +333,7 @@ def _archive_on_post_edit(tool_name: str, tool_input: dict, result: str):
         lines.append("=" * 56)
         return '\n'.join(lines)
 
-    def self_label(self, min_confidence: float = 0.3) -> list[dict]:
+    def self_label(self, min_confidence: float = 0.3) -> dict:
         """
         Auto-label all closed decisions with quality scores.
 

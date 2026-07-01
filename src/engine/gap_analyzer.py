@@ -234,6 +234,8 @@ class GapAnalyzer:
         self, domain: str, lookback_days: int, recent_window: int
     ) -> DomainGap | None:
         """Analyze a single domain for gaps."""
+        if self._motivation is None:
+            return None
         score = self._motivation.domain_competence(domain)
         history = self._get_domain_history(domain)
 
@@ -303,8 +305,8 @@ class GapAnalyzer:
             gap_size=gap_size,
             recent_errors=recent_errors,
             pattern_detected=pattern,
-            recommended_pivot=fix_info["pivot"],
-            recommended_fixes=fix_info["fixes"],
+            recommended_pivot=str(fix_info["pivot"]),
+            recommended_fixes=list(fix_info["fixes"]),
             urgency_score=round(urgency, 3),
         )
 
@@ -313,7 +315,7 @@ class GapAnalyzer:
     def _get_domain_history(self, domain: str) -> list[dict]:
         """Get attempt history for a domain from CompetenceMastery."""
         try:
-            if hasattr(self._motivation, "mastery"):
+            if self._motivation is not None and hasattr(self._motivation, "mastery"):
                 mastery = self._motivation.mastery
                 return mastery._history.get(domain, [])
         except Exception:

@@ -181,7 +181,7 @@ class CodeGraph:
             if isinstance(node, ast.ClassDef):
                 cur_cls = node.name
             elif isinstance(node, ast.FunctionDef) and node.lineno <= target.lineno:
-                ends = [getattr(n, "end_lineno", n.lineno)
+                ends = [getattr(n, "end_lineno", getattr(n, "lineno", 0))
                         for n in ast.walk(node) if hasattr(n, "lineno")] or [node.lineno]
                 if target.lineno <= max(ends):
                     fname = f"{cur_cls}.{node.name}" if cur_cls else node.name

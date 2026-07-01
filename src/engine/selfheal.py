@@ -27,8 +27,8 @@ from collections import deque
 from datetime import datetime
 from pathlib import Path
 
-from src.engine.config import STATE_DIR, safe_read_text
 from src.engine.code_repair import CodeRepairer
+from src.engine.config import STATE_DIR, safe_read_text
 
 SPS_DIR = STATE_DIR / "selfheal"
 SPS_DIR.mkdir(exist_ok=True)
@@ -594,7 +594,7 @@ class SelfPreservation:
         tool_name: str,
         tool_input: dict,
         result: str,
-        messages: list[dict] = None,
+        messages: list[dict] | None = None,
     ):
         """After tool execution: learn + checkpoint + update degrade."""
         is_error = result.startswith("ERROR:") or result.startswith("FAILED:")

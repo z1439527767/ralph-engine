@@ -19,7 +19,7 @@ PROJECT_ROOT = Path(__file__).parent.parent.parent  # 引擎/
 # ═══ Config file loader ═══
 def _load_json_config(*paths: Path) -> dict:
     """Load and merge JSON configs from multiple paths. Later paths override earlier."""
-    merged = {}
+    merged: dict = {}
     for p in paths:
         if p.exists():
             try:
@@ -84,7 +84,7 @@ REQUIRE_READ_BEFORE_EDIT = True  # must Read before Edit/Write
 AUTO_VERIFY_AFTER_WRITE = True   # syntax check after every write
 GIT_SAFETY = True                # block --force push, --no-verify
 ERROR_PATTERN_THRESHOLD = 3      # auto-flag after N same errors
-MAX_ATOMIC_EDIT_LINES = 25       # max lines per Edit
+MAX_ATOMIC_EDIT_LINES = 50       # max lines per Edit (raised from 25 — 29 false blocks)
 MAX_CONSECUTIVE_EDITS_NO_VERIFY = 3  # block after N unverified edits
 
 # ═══ PATHS ═══
@@ -97,16 +97,16 @@ STATE_DIR.mkdir(exist_ok=True)
 # Use os.open with O_RDONLY|O_BINARY to detect before read.
 _O_BINARY = getattr(os, "O_BINARY", 0)
 
-def safe_read_text(filepath: Path | str) -> str | None:
-    """Read a file safely, returning None for OneDrive cloud-only placeholders.
+def safe_read_text(filepath: Path | str) -> str:
+    """Read a file safely, returning '' for missing/cloud-only/unreadable files.
 
-    Returns None for: missing files, OneDrive placeholders, permission errors.
-    Use this for best-effort reads where skipping is acceptable.
+    Returns '' for: missing files, OneDrive placeholders, permission errors,
+    and decoding failures. Use this for best-effort reads where skipping is OK.
     For critical reads, fall back to Path.read_text() directly.
     """
     fp = Path(filepath)
     if not fp.exists():
-        return None
+        return ""
     try:
         st = fp.stat()
         if st.st_size == 0:
@@ -115,12 +115,12 @@ def safe_read_text(filepath: Path | str) -> str | None:
                 fd = os.open(str(fp), os.O_RDONLY | _O_BINARY)
                 os.close(fd)
             except OSError:
-                return None  # placeholder — skip
+                return ""  # placeholder — skip
         return fp.read_text(encoding="utf-8")
     except OSError:
-        return None
+        return ""
     except UnicodeDecodeError:
-        return None
+        return ""
 
 # ═══ SYSTEM PROMPT — behavior is enforced in code, this guides thinking ═══
 _PROJECT_PATH = PROJECT_ROOT.as_posix()

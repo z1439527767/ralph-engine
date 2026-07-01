@@ -37,20 +37,24 @@ def test_verify_gap_escalation():
     print(f"  [OK] VERIFY-GAP 6 ops: rule={r.rule} allowed={r.allowed}")
 
 def test_pipeline_stall():
-    """PIPELINE-STALL blocks edits when completeness < 30% and skipped >= 3."""
+    """PIPELINE-STALL: warn at 2 edits, block at 5+ edits with completeness < 30%."""
     g = GranularityGate()
     g._index_built = True
     g._knowledge_checked = True
+    # 2 consecutive edits with low completeness → WARNING only
     g.record_edit('d.py')
     g.record_edit('d.py')
-    completeness = g.compute_completeness('d.py')
-    skipped = g.detect_skipped_steps('d.py')
-    print(f"  completeness={completeness}% skipped={len(skipped)}")
     r = g.check_edit('old', 'new', 'd.py')
-    print(f"  PIPELINE-STALL: rule={r.rule} allowed={r.allowed}")
-    assert not r.allowed, \
-        f"Should BLOCK (completeness={completeness}<30, skipped={len(skipped)}>=3)"
-    print("  [OK] PIPELINE-STALL blocks edits on stalled pipeline")
+    assert r.allowed, \
+        f"2 edits should WARN not block (rule={r.rule} allowed={r.allowed})"
+    assert r.rule == "PIPELINE-GAP", f"Expected PIPELINE-GAP, got {r.rule}"
+    # 5+ consecutive edits with low completeness → HARD BLOCK
+    for _ in range(3):
+        g.record_edit('d.py')
+    r2 = g.check_edit('old2', 'new2', 'd.py')
+    assert not r2.allowed, \
+        f"5+ edits should BLOCK (rule={r2.rule} allowed={r2.allowed})"
+    print("  [OK] PIPELINE-STALL: warn at 2 edits, block at 5+")
 
 def test_completeness_full():
     """Full pipeline yields high completeness score."""

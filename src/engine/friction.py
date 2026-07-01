@@ -21,6 +21,7 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 from src.engine.config import STATE_DIR, safe_read_text
 
@@ -80,12 +81,12 @@ class FrictionDetector:
 
     def __init__(self):
         self.friction_log = FRICTION_DIR / "friction_events.jsonl"
-        self.recent_frictions: list[dict] = []
+        self.recent_frictions: list[dict[str, Any]] = []
 
     def detect(self, text: str) -> dict:
         """Analyze text for friction signals.
         Returns {signals, friction_score, verdict, suggested_action}"""
-        results = []
+        results: list[dict[str, Any]] = []
 
         for name, config in FRICTION_SIGNALS.items():
             for pattern in config["patterns"]:
@@ -100,8 +101,8 @@ class FrictionDetector:
                     break
 
         # Score: weighted by severity
-        weights = {"high": 0.4, "medium": 0.25, "low": 0.1}
-        score = sum(weights.get(s["severity"], 0.1) for s in results)
+        weights: dict[str, float] = {"high": 0.4, "medium": 0.25, "low": 0.1}
+        score: float = sum(weights.get(s["severity"], 0.1) for s in results)
         score = min(score, 1.0)
 
         verdict = (
@@ -162,7 +163,7 @@ class FrictionDetector:
 # Learned from: salience-gate.py (3-layer gate with adaptive thresholds)
 # ═══════════════════════════════════════════════════════════════════
 
-SIGNAL_TYPES = {
+SIGNAL_TYPES: dict[str, dict[str, str | float]] = {
     "error": {"base_salience": 0.9, "urgency": "high"},
     "security": {"base_salience": 0.95, "urgency": "critical"},
     "user_input": {"base_salience": 0.8, "urgency": "high"},
@@ -199,7 +200,9 @@ class SalienceGate:
     def _load_state(self) -> dict:
         if self.state_file.exists():
             try:
-                return json.loads(safe_read_text(self.state_file))
+                raw = safe_read_text(self.state_file)
+                if raw is not None:
+                    return json.loads(raw)
             except Exception:
                 pass
         return {
@@ -257,7 +260,8 @@ class SalienceGate:
         }
 
     def _score_relevance(self, text: str, signal_type: str, current_task: str) -> float:
-        base = SIGNAL_TYPES.get(signal_type, SIGNAL_TYPES["noise"])["base_salience"]
+        sig_entry: dict[str, str | float] = SIGNAL_TYPES.get(signal_type, SIGNAL_TYPES["noise"])
+        base: float = float(sig_entry["base_salience"])
         text_lower = text.lower()
 
         # Boost: task keywords
@@ -281,7 +285,7 @@ class SalienceGate:
         return 0.8
 
     def _score_urgency(self, signal_type: str, context_pressure: float) -> float:
-        urgency_str = SIGNAL_TYPES.get(signal_type, SIGNAL_TYPES["noise"])["urgency"]
+        urgency_str: str = str(SIGNAL_TYPES.get(signal_type, SIGNAL_TYPES["noise"])["urgency"])
         urgency_map = {"critical": 1.0, "high": 0.8, "normal": 0.4, "low": 0.1}
         base = urgency_map.get(urgency_str, 0.3)
         # Context pressure amplifies urgency
@@ -820,7 +824,7 @@ HIGH_RISK_KEYWORDS = [
 class FailurePredictor:
     """Pre-mortem analysis: assume failure → find causes → Go/No-Go."""
 
-    def analyze(self, operation: str, context: dict = None) -> dict:
+    def analyze(self, operation: str, context: dict | None = None) -> dict:
         """
         Five-step pre-mortem.
 
@@ -999,7 +1003,7 @@ class PreCommitPipeline:
     def __init__(self):
         pass
 
-    def run(self, changed_files: list[str] = None) -> dict:
+    def run(self, changed_files: list[str] | None = None) -> dict:
         """
         Run full pre-commit pipeline.
 
@@ -1010,7 +1014,7 @@ class PreCommitPipeline:
         4. Cross-model review (for high-risk changes)
         5. Ready to commit
         """
-        results = {
+        results: dict[str, Any] = {
             "stage": 0,
             "passed": True,
             "stages": {},
@@ -1095,7 +1099,9 @@ class PreCommitPipeline:
                     errors.append({"file": fp, "error": str(e)})
             elif fp.endswith(".json"):
                 try:
-                    json.loads(safe_read_text(fp))
+                    raw = safe_read_text(fp)
+                    if raw is not None:
+                        json.loads(raw)
                 except json.JSONDecodeError as e:
                     errors.append({"file": fp, "error": str(e)})
 
@@ -1112,8 +1118,10 @@ class PreCommitPipeline:
         for fp in files:
             try:
                 # Find defined symbols
-                content = safe_read_text(fp)
-                symbols = set(re.findall(r"(?:def|class)\s+(\w+)", content))
+                raw = safe_read_text(fp)
+                if raw is None:
+                    continue
+                symbols = set(re.findall(r"(?:def|class)\s+(\w+)", raw))
                 for sym in symbols:
                     try:
                         r = subprocess.run(
@@ -1224,7 +1232,10 @@ class Blackboard:
         if not result_file.exists():
             return {"error": f"No result for task {task_id} from {agent}"}
         try:
-            return json.loads(safe_read_text(result_file))
+            raw = safe_read_text(result_file)
+            if raw is not None:
+                return json.loads(raw)
+            return {"error": f"Cannot read result for task {task_id} from {agent}"}
         except Exception as e:
             return {"error": str(e)}
 
@@ -1249,7 +1260,10 @@ class Blackboard:
         tasks = []
         for tf in sorted(inbox.glob("task-*.json")):
             try:
-                data = json.loads(safe_read_text(tf))
+                raw = safe_read_text(tf)
+                if raw is None:
+                    continue
+                data = json.loads(raw)
                 if data.get("status") == "pending":
                     tasks.append(data)
             except Exception:
@@ -1271,7 +1285,9 @@ class Blackboard:
         current = {}
         if status_file.exists():
             try:
-                current = json.loads(safe_read_text(status_file))
+                raw = safe_read_text(status_file)
+                if raw is not None:
+                    current = json.loads(raw)
             except Exception:
                 pass
 

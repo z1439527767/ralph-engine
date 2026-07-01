@@ -34,6 +34,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 from src.engine.config import STATE_DIR, safe_read_text
 
@@ -131,7 +132,7 @@ class ContextPreserver:
     def _load(self):
         if self._state_file.exists():
             try:
-                d = json.loads(safe_read_text(self._state_file))
+                d = json.loads(safe_read_text(self._state_file) or "{}")
                 for th, fdata in d.get("fingerprints", {}).items():
                     fp = ContextFingerprint(
                         task_hash=th,
@@ -162,7 +163,7 @@ class ContextPreserver:
                 pass
 
     def save(self):
-        raw = {"fingerprints": {}}
+        raw: dict[str, Any] = {"fingerprints": {}}
         for th, fp in self._fingerprints.items():
             raw["fingerprints"][th] = {
                 "task_hash": th,
@@ -416,8 +417,8 @@ class ContextPreserver:
     def freeze(
         self,
         prompt: str,
-        files_read: list[str] = None,
-        files_modified: list[str] = None,
+        files_read: list[str] | None = None,
+        files_modified: list[str] | None = None,
         domain: str = "",
         exploration_coverage_before: float = 0.0,
         exploration_coverage_after: float = 0.0,
@@ -501,7 +502,7 @@ class ContextPreserver:
         """
         sig = self._extract_signature(new_prompt)
         similar = self._find_similar_tasks(sig, new_prompt)
-        result = {
+        result: dict[str, Any] = {
             "similar_tasks": similar,
             "prewarmed_files": [],
             "context_injection": "",
@@ -535,7 +536,7 @@ class ContextPreserver:
         # Collect files from similar tasks
         files_to_prewarm = set()
         injected_parts = []
-        modes = Counter()
+        modes: Counter[str] = Counter()
 
         for fp_hash, fp, score in similar[:3]:
             modes[fp.task_mode] += 1
@@ -640,9 +641,9 @@ class ContextPreserver:
 
     def frequent_patterns(self, min_count: int = 3) -> list[dict]:
         """Discover recurring task patterns."""
-        by_mode = defaultdict(int)
-        by_domain = defaultdict(int)
-        by_files = Counter()
+        by_mode: defaultdict[str, int] = defaultdict(int)
+        by_domain: defaultdict[str, int] = defaultdict(int)
+        by_files: Counter[str] = Counter()
 
         now = datetime.now()
         cutoff = now - timedelta(days=FINGERPRINT_FRESH_DAYS)
@@ -814,7 +815,7 @@ class TaskSequenceLearner:
         self,
         task_hash: str,
         task_mode: str,
-        files: list[str] = None,
+        files: list[str] | None = None,
         prompt: str = "",
     ):
         """
@@ -870,7 +871,7 @@ class TaskSequenceLearner:
         transitions = self._transitions.get(current_mode, {})
         if transitions:
             total = sum(transitions.values())
-            best_mode = max(transitions, key=transitions.get)
+            best_mode = max(transitions, key=lambda k: transitions[k])
             best_count = transitions[best_mode]
             confidence = best_count / max(1, total)
 
@@ -886,13 +887,13 @@ class TaskSequenceLearner:
         for n in range(min(4, len(self._session_chain)), 1, -1):
             suffix = tuple(self._session_chain[-n:])
             # Find sequences that start with this suffix and have a next element
-            continuations = defaultdict(int)
+            continuations: defaultdict[str, int] = defaultdict(int)
             for seq in self._sequences:
                 if len(seq) == n + 1 and seq[:n] == suffix:
                     continuations[seq[-1]] += 1
 
             if continuations:
-                best_mode = max(continuations, key=continuations.get)
+                best_mode = max(continuations, key=lambda k: continuations[k])
                 best_count = continuations[best_mode]
                 total = sum(continuations.values())
                 confidence = best_count / total
@@ -927,8 +928,8 @@ class TaskSequenceLearner:
             return []
 
         predicted_mode = prediction["predicted_mode"]
-        files = mode_files.get(predicted_mode, Counter())
-        return [f for f, _ in files.most_common(8)]
+        file_counts: Counter[str] = mode_files.get(predicted_mode, Counter())
+        return [f for f, _ in file_counts.most_common(8)]
 
     # ═══ Statistics ═══
 
@@ -946,7 +947,7 @@ class TaskSequenceLearner:
                         }
                     )
 
-        all_transitions.sort(key=lambda t: -t["count"])
+        all_transitions.sort(key=lambda t: t["count"], reverse=True)
         return all_transitions[:top_n]
 
     def common_sequences(self, min_count: int = 3) -> list[dict]:

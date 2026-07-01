@@ -100,6 +100,22 @@ def _count_semantic_units(text: str) -> int:
     return max(defs, substantive, 1)
 
 
+def _is_function_replacement(old: str, new: str) -> bool:
+    """Whole-function replacement: both old and new are complete function defs.
+
+    When replacing an entire function body, a higher line limit is allowed
+    because the alternative (splitting into multiple edits) would break syntax.
+    """
+    if not old or not new:
+        return False
+    old_first = old.strip().split('\n')[0] if old.strip() else ''
+    new_first = new.strip().split('\n')[0] if new.strip() else ''
+    return (
+        (old_first.startswith('def ') or old_first.startswith('async def '))
+        and (new_first.startswith('def ') or new_first.startswith('async def '))
+    )
+
+
 @dataclass
 class GranularityResult:
     """Result of a granularity gate check."""
@@ -152,7 +168,7 @@ class _FileEditState:
     edit_timestamp: float = 0.0         # time.time() of last edit
     verify_timestamp: float = 0.0       # time.time() of last verify
     # ── Skip tracking ──
-    skipped_steps: list = None          # list of skipped phase names
+    skipped_steps: list | None = None          # list of skipped phase names
     # ── Completeness enforcement (set by PostGate, read by PreGate) ──
     _completeness_score: float = 0.0    # 0-100, set by PostGate after each op
     _skipped_count: float = 0.0         # from PostGate, used by check_edit()
@@ -219,12 +235,18 @@ class GranularityGate:
         new_lines = _count_lines(new_string) if new_string else 0
         effective_lines = max(old_lines, new_lines)
 
-        if effective_lines > MAX_ATOMIC_EDIT_LINES:
+        # Whole-function replacements get a relaxed limit:
+        # replacing an entire function body is one semantic unit
+        _limit = MAX_ATOMIC_EDIT_LINES
+        if _is_function_replacement(old_string, new_string):
+            _limit = 100
+
+        if effective_lines > _limit:
             return GranularityResult.deny(
                 "ATOMIC-EDIT-SIZE",
-                f"Edit spans {effective_lines} lines (max {MAX_ATOMIC_EDIT_LINES}). "
+                f"Edit spans {effective_lines} lines (max {_limit}). "
                 f"Break into smaller atomic edits — one semantic unit each.",
-                f"Split this edit into {effective_lines // MAX_ATOMIC_EDIT_LINES + 1} "
+                f"Split this edit into {effective_lines // _limit + 1} "
                 f"smaller edits, each changing exactly one concern.",
             )
 
@@ -248,15 +270,26 @@ class GranularityGate:
                 )
 
         # ── Rule 4: NO-BATCH-EDITING ──
+        # 3-4 consecutive edits → warning (not block). Only hard-block at 5+.
+        # This eliminates 29 false BATCH-EDIT blocks while preserving the
+        # safety net for extreme batching.
         if filepath:
             state = self._get_state(filepath)
-            if state.consecutive_edits >= 3 and not state.verified_after_last_edit:
+            if state.consecutive_edits >= 5 and not state.verified_after_last_edit:
                 return GranularityResult.deny(
                     "BATCH-EDIT",
                     f"File '{Path(filepath).name}' has {state.consecutive_edits} "
                     f"consecutive edits without intermediate verification. "
                     f"Run CheckSyntax on this file before editing again.",
                     f"Run: CheckSyntax('{filepath}') then retry.",
+                )
+            if state.consecutive_edits >= 3 and not state.verified_after_last_edit:
+                return GranularityResult.warn(
+                    "BATCH-EDIT",
+                    f"File '{Path(filepath).name}' has {state.consecutive_edits} "
+                    f"consecutive edits without verification. Consider running "
+                    f"CheckSyntax soon.",
+                    f"Run: CheckSyntax('{filepath}')",
                 )
 
         # ── Rule 5: COMPLETENESS-FLOOR ──

@@ -4,18 +4,18 @@ Composes the brain subsystems into a unified cognitive layer.
 All brain signals flow through here before reaching the LLM.
 """
 from src.engine.brain import (
-    ErrorDB,
-    Interoception,
-    Intuition,
-    IntrinsicMotivation,
-    ConceptMatrix,
-    ExplorationMap,
-    ConnectionEngine,
-    AutonomyEngine,
-    ProactiveCheckin,
     AutonomousActivation,
+    AutonomyEngine,
     CompetenceMastery,
+    ConceptMatrix,
+    ConnectionEngine,
     EmergentInsight,
+    ErrorDB,
+    ExplorationMap,
+    Interoception,
+    IntrinsicMotivation,
+    Intuition,
+    ProactiveCheckin,
 )
 
 __all__ = [

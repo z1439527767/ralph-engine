@@ -11,12 +11,25 @@
   5. 可通过环境变量 TERM_COLOR=off 禁用颜色
 
 使用:
-  from src.engine.terminal_style import Style, Box, Spinner, Table, icon
+  from src.engine.terminal_style import (
+      Style, Box, Spinner, Table, Tree, Progress, icon, write, writeln,
+  )
   print(f"{Style.header('Title')}")
   print(f"{Style.dim('hint')}")
+  # OSC 8 超链接
+  print(f"打开文件: {Style.link('file:///C:/path/to/file.py', 'file.py')}")
+  # 进度条
+  p = Progress()
+  tid = p.add_task("Processing...", total=100)
+  p.update(tid, advance=50); p.render()
+  # 树形结构
+  t = Tree("src/")
+  t.add("engine/core.py").add("main()").add("repl()")
+  print(t)
 """
 
 import os as _os
+import shutil as _shutil
 import sys as _sys
 import threading as _threading
 import time as _time
@@ -93,6 +106,7 @@ class _Code:
     DIM = '\033[2m'
     ITL = '\033[3m'
     UND = '\033[4m'
+    REV = '\033[7m'   # reverse/invert
     BLK = '\033[30m'
     RED = '\033[31m'
     GRN = '\033[32m'
@@ -127,6 +141,7 @@ if COLOR_ENABLED:
         DIM = _Code.DIM
         ITL = _Code.ITL
         UND = _Code.UND
+        REV = _Code.REV
         RED = _Code.RED
         GRN = _Code.GRN
         YLW = _Code.YLW
@@ -148,12 +163,13 @@ if COLOR_ENABLED:
         BGCYN = _Code.BGCYN
         BGMAG = _Code.BGMAG
 else:
-    class _C:
+    class _C:  # type: ignore[no-redef]
         RST = ''
         BLD = ''
         DIM = ''
         ITL = ''
         UND = ''
+        REV = ''
         RED = ''
         GRN = ''
         YLW = ''
@@ -178,24 +194,84 @@ else:
 
 # ═══ Box Drawing Characters ═══
 
+_BOX_SINGLE = {
+    'h': '─', 'v': '│',
+    'tl': '┌', 'tr': '┐', 'bl': '└', 'br': '┘',
+    't': '┬', 'b': '┴', 'l': '├', 'r': '┤', 'x': '┼',
+    'dh': '╌', 'dv': '╎',
+}
+
+_BOX_DOUBLE = {
+    'h': '═', 'v': '║',
+    'tl': '╔', 'tr': '╗', 'bl': '╚', 'br': '╝',
+    't': '╦', 'b': '╩', 'l': '╠', 'r': '╣', 'x': '╬',
+    'dh': '╌', 'dv': '╎',
+}
+
+_BOX_HEAVY = {
+    'h': '━', 'v': '┃',
+    'tl': '┏', 'tr': '┓', 'bl': '┗', 'br': '┛',
+    't': '┳', 'b': '┻', 'l': '┣', 'r': '┫', 'x': '╋',
+    'dh': '╌', 'dv': '╎',
+}
+
+_BOX_ROUNDED = {
+    'h': '─', 'v': '│',
+    'tl': '╭', 'tr': '╮', 'bl': '╰', 'br': '╯',
+    't': '┬', 'b': '┴', 'l': '├', 'r': '┤', 'x': '┼',
+    'dh': '╌', 'dv': '╎',
+}
+
+_BOX_ASCII = {
+    'h': '-', 'v': '|',
+    'tl': '+', 'tr': '+', 'bl': '+', 'br': '+',
+    't': '+', 'b': '+', 'l': '+', 'r': '+', 'x': '+',
+    'dh': '-', 'dv': ':',
+}
+
+# Tree drawing characters
+_TREE_UNICODE = {
+    'v': '│',    # vertical continuation
+    'b': '├── ', # branch
+    'e': '└── ', # end (last child)
+    's': '    ', # spacer (no continuation)
+    'c': '│   ', # continuation spacer
+}
+
+_TREE_ASCII = {
+    'v': '|',
+    'b': '|-- ',
+    'e': '`-- ',
+    's': '    ',
+    'c': '|   ',
+}
+
+_TREE = _TREE_UNICODE if SUPPORT_UNICODE else _TREE_ASCII
+
+# ── Border style lookup ──
+
+def _get_border(style: str = "single") -> dict:
+    """Get box-drawing character set by style name."""
+    if not SUPPORT_UNICODE:
+        return _BOX_ASCII
+    return {
+        "single": _BOX_SINGLE,
+        "double": _BOX_DOUBLE,
+        "heavy": _BOX_HEAVY,
+        "rounded": _BOX_ROUNDED,
+        "ascii": _BOX_ASCII,
+    }.get(style, _BOX_SINGLE)
+
+
 if SUPPORT_UNICODE:
-    # Unicode box drawing (modern terminals)
-    _BOX = {
-        'h': '─',   # horizontal
-        'v': '│',   # vertical
-        'tl': '┌',  # top-left
-        'tr': '┐',  # top-right
-        'bl': '└',  # bottom-left
-        'br': '┘',  # bottom-right
-        't': '┬',   # T-down
-        'b': '┴',   # T-up
-        'l': '├',   # T-right
-        'r': '┤',   # T-left
-        'x': '┼',   # cross
-        'dh': '╌',  # dashed horizontal
-        'dv': '╎',  # dashed vertical
+    # Primary set: single-line (default)
+    _BOX = dict(_BOX_SINGLE)
+    # Symbols / icons
+    _BOX.update({
         'rarr': '→',
         'darr': '↓',
+        'uarr': '↑',
+        'larr': '←',
         'bull': '•',
         'check': '✓',
         'cross': '✗',
@@ -221,16 +297,27 @@ if SUPPORT_UNICODE:
         'alert': '⚠',
         'dots': '…',
         'pipe': '│',
-    }
+        # Progress bar characters
+        'bar_full': '█',
+        'bar_partial': '▓',
+        'bar_half': '▒',
+        'bar_light': '░',
+        'bar_empty': ' ',
+    })
+    # Merge all border sets for icon access (double/heavy/rounded not in _BOX)
+    _BOX_ALL = {}
+    _BOX_ALL.update(_BOX_SINGLE)
+    _BOX_ALL.update(_BOX_DOUBLE)
+    _BOX_ALL.update(_BOX_HEAVY)
+    _BOX_ALL.update(_BOX_ROUNDED)
 else:
-    # ASCII fallback (legacy CMD)
     _BOX = {
-        'h': '-',
-        'v': '|',
+        'h': '-', 'v': '|',
         'tl': '+', 'tr': '+', 'bl': '+', 'br': '+',
         't': '+', 'b': '+', 'l': '+', 'r': '+', 'x': '+',
         'dh': '-', 'dv': ':',
-        'rarr': '->', 'darr': 'v', 'bull': '*',
+        'rarr': '->', 'darr': 'v', 'uarr': '^', 'larr': '<-',
+        'bull': '*',
         'check': 'v', 'cross': 'x', 'warn': '!', 'star': '*',
         'gear': '(*)', 'spark': '', 'brain': '',
         'lock': '', 'key': '', 'fire': '', 'bug': '',
@@ -238,7 +325,10 @@ else:
         'link': '', 'target': '', 'hammer': '', 'wrench': '',
         'magnify': '', 'clipboard': '', 'alert': '!',
         'dots': '...', 'pipe': '|',
+        'bar_full': '#', 'bar_partial': '#', 'bar_half': '=',
+        'bar_light': '-', 'bar_empty': ' ',
     }
+    _BOX_ALL = dict(_BOX)
 
 
 # ═══ Public API ═══
@@ -261,6 +351,11 @@ class Style:
     @staticmethod
     def underline(s: str) -> str:
         return f"{_C.UND}{s}{_C.RST}"
+
+    @staticmethod
+    def reverse(s: str) -> str:
+        """反色/高对比度文字（白色背景深色字）"""
+        return f"{_C.REV}{s}{_C.RST}"
 
     # ── Semantic Colors ──
 
@@ -317,7 +412,7 @@ class Style:
     @staticmethod
     def critical(s: str) -> str:
         """严重 / P0 级别"""
-        return f"{_C.BG}{_C.RED}{_C.BLD} {s} {_C.RST}"
+        return f"{_C.BGRED}{_C.BLD} {s} {_C.RST}"
 
     @staticmethod
     def branch(s: str) -> str:
@@ -367,9 +462,41 @@ class Style:
         return f"\n{_C.DIM}{_BOX['h']*2} {text} {_BOX['h']*2}{_C.RST}"
 
     @staticmethod
-    def rule(width: int = 52) -> str:
-        """Horizontal rule."""
-        return f"{_C.DIM}{_BOX['h'] * width}{_C.RST}"
+    def rule(
+        width: int | None = None,
+        style: str = "single",
+        title: str = "",
+    ) -> str:
+        """Horizontal rule with style variants.
+
+        Args:
+            width: Total width (None = auto-detect terminal width).
+            style: "single" (─), "double" (═), "heavy" (━), "dotted" (╌).
+            title: Optional centered title text.
+
+        Examples:
+            Style.rule(style="double")
+            Style.rule(title="Section 1", style="heavy")
+            Style.rule()  # auto-width single line
+        """
+        if width is None:
+            try:
+                width = _shutil.get_terminal_size().columns
+            except Exception:
+                width = 80
+
+        box = _get_border(style)
+        h_char = box.get('h', _BOX['h'])
+
+        if title:
+            # Centered title: ──── Title ────
+            t = f" {title} "
+            side_len = max(2, (width - len(t)) // 2)
+            left = h_char * side_len
+            right = h_char * (width - side_len - len(t))
+            return f"{_C.DIM}{left}{_C.RST}{_C.BLD}{t}{_C.RST}{_C.DIM}{right}{_C.RST}"
+        else:
+            return f"{_C.DIM}{h_char * max(1, width)}{_C.RST}"
 
     # ── Prefixes ──
 
@@ -388,15 +515,73 @@ class Style:
         """│ (vertical connector)"""
         return f"{_C.DIM}{_BOX['v']}{_C.RST}"
 
+    # ── OSC 8 Hyperlinks ──
+
+    @staticmethod
+    def link(url: str, text: str = "") -> str:
+        """Create a clickable hyperlink (OSC 8 escape sequence).
+
+        Supported by: Windows Terminal, iTerm2, VSCode terminal, Kitty, WezTerm, etc.
+        Falls back gracefully to styled text on unsupported terminals.
+
+        Args:
+            url: Full URL (file://, https://, etc.)
+            text: Display text (defaults to url).
+
+        Returns:
+            ANSI-wrapped hyperlink or fallback styled text.
+
+        Example:
+            Style.link("https://github.com", "GitHub")
+            Style.link("file:///C:/path/to/file.py", "file.py")
+        """
+        if not text:
+            text = url
+        # OSC 8: ESC ] 8 ; ; URL ST text ESC ] 8 ; ; ST
+        osc8 = f"\033]8;;{url}\033\\{_C.UND}{text}{_C.RST}\033]8;;\033\\"
+        return osc8
+
     # ── Status Lines ──
 
     @staticmethod
-    def status_line(icon_char: str, label: str, status: str, detail: str = "") -> str:
+    def status_line(
+        icon_char: str, label: str, status: str, detail: str = ""
+    ) -> str:
         """Formatted status line:  icon  label  status  detail"""
         parts = [f"  {icon_char}  {Style.bold(label):<24} {status}"]
         if detail:
             parts.append(f"  {Style.muted(detail)}")
         return ''.join(parts)
+
+    # ── RGB Color (24-bit) ──
+
+    @staticmethod
+    def rgb(text: str, r: int, g: int, b: int, background: bool = False) -> str:
+        """24-bit true color text (works in modern terminals).
+
+        Args:
+            text: The text to color.
+            r, g, b: Color components (0-255).
+            background: If True, apply to background instead of foreground.
+        """
+        if not COLOR_ENABLED:
+            return text
+        mode = 48 if background else 38
+        return f"\033[{mode};2;{r};{g};{b}m{text}{_C.RST}"
+
+    @staticmethod
+    def hex(text: str, hex_color: str, background: bool = False) -> str:
+        """Color text using a hex color string.
+
+        Args:
+            text: The text to color.
+            hex_color: e.g. '#ff8800' or 'ff8800'.
+        """
+        h = hex_color.lstrip('#')
+        if len(h) == 3:
+            h = ''.join(c * 2 for c in h)
+        r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+        return Style.rgb(text, r, g, b, background)
 
 
 # ═══ Symbol Helpers ═══
@@ -411,29 +596,53 @@ icons = _BOX  # direct dict access for bulk use
 # ═══ Box Drawing ═══
 
 class Box:
-    """绘制方框 / 面板。"""
+    """绘制方框 / 面板，支持多种边框风格。"""
+
+    # Available border styles
+    BORDER_STYLES = ("single", "double", "heavy", "rounded", "ascii")
 
     @staticmethod
-    def top(label: str = "", width: int = 52) -> str:
-        """┌─ label ───────────────────────────────┐"""
+    def top(
+        label: str = "",
+        width: int = 52,
+        border_style: str = "single",
+    ) -> str:
+        """┌─ label ───────────────────────────────┐
+
+        Args:
+            label: Optional title text in the top border.
+            width: Total box width.
+            border_style: "single", "double", "heavy", "rounded", "ascii".
+        """
+        box = _get_border(border_style)
+        h = box['h']
         if label:
-            left = f"{_BOX['tl']}{_BOX['h']} {label} {_BOX['h']}"
+            left = f"{box['tl']}{h} {label} {h}"
             remaining = width - len(label) - 5
         else:
-            left = _BOX['tl']
+            left = box['tl']
             remaining = width - 1
-        bar = _BOX['h'] * max(0, remaining)
-        return f"{_C.DIM}{left}{bar}{_BOX['tr']}{_C.RST}"
+        bar = h * max(0, remaining)
+        return f"{_C.DIM}{left}{bar}{box['tr']}{_C.RST}"
 
     @staticmethod
-    def bottom(width: int = 52) -> str:
+    def bottom(
+        width: int = 52,
+        border_style: str = "single",
+    ) -> str:
         """└──────────────────────────────────────┘"""
-        return f"{_C.DIM}{_BOX['bl']}{_BOX['h'] * max(0, width)}{_BOX['br']}{_C.RST}"
+        box = _get_border(border_style)
+        return f"{_C.DIM}{box['bl']}{box['h'] * max(0, width)}{box['br']}{_C.RST}"
 
     @staticmethod
-    def row(*cols: str, widths: list[int] = None, align: str = '') -> str:
+    def row(
+        *cols: str,
+        widths: list[int] | None = None,
+        border_style: str = "single",
+    ) -> str:
         """│ col1  │ col2  │ col3 │"""
-        pipe = f"{_C.DIM}{_BOX['v']}{_C.RST}"
+        box = _get_border(border_style)
+        pipe = f"{_C.DIM}{box['v']}{_C.RST}"
         parts = [pipe]
         if widths:
             for i, col in enumerate(cols):
@@ -445,33 +654,567 @@ class Box:
         return ''.join(parts)
 
     @staticmethod
-    def card(title: str, lines: list[str], width: int = 52) -> str:
-        """Draw a titled card with content lines."""
-        out = [Box.top(title, width)]
+    def card(
+        title: str,
+        lines: list[str],
+        width: int = 52,
+        border_style: str = "single",
+    ) -> str:
+        """Draw a titled card with content lines.
+
+        Args:
+            title: Card title (in top border).
+            lines: Content lines (strings).
+            width: Total width of the card.
+            border_style: "single" (default), "double", "heavy", "rounded", "ascii".
+
+        Example:
+            print(Box.card("Status", [
+                "✓ Build:   OK",
+                "✓ Tests:   67/67",
+                "✗ Lint:    3 issues",
+            ], border_style="rounded"))
+        """
+        box = _get_border(border_style)
+        v = box['v']
+        out = [Box.top(title, width, border_style)]
         for line in lines:
-            out.append(f"{_C.DIM}{_BOX['v']}{_C.RST} {line:<{width-2}} {_C.DIM}{_BOX['v']}{_C.RST}")
-        out.append(Box.bottom(width))
+            # Pad or truncate to fit inside borders
+            content = line[:width - 2] if len(line) > width - 2 else line
+            padding = width - 2 - len(content)
+            out.append(
+                f"{_C.DIM}{v}{_C.RST} {content}{' ' * max(0, padding)} "
+                f"{_C.DIM}{v}{_C.RST}"
+            )
+        out.append(Box.bottom(width, border_style))
         return '\n'.join(out)
 
 
 # ═══ Table ═══
 
 class Table:
-    """格式化表格输出。"""
+    """格式化表格输出 — 支持列配置、对齐、排序指示符。
+
+    Usage:
+        t = Table()
+        t.add_column("File", width=24)
+        t.add_column("Status", align="center")
+        t.add_column("Size", justify="right")
+        t.add_row("core.py", "OK", "12K")
+        t.add_row("brain.py", "WARN", "45K")
+        print(t.render())
+    """
+
+    def __init__(self, title: str = ""):
+        self.title = title
+        self._columns: list[dict] = []  # {name, width, align, min_width, max_width, sortable}
+        self._rows: list[list[str]] = []
+        self._sort_col: int | None = None
+        self._sort_asc: bool = True
+
+    def add_column(
+        self,
+        name: str,
+        *,
+        width: int | None = None,
+        min_width: int = 4,
+        max_width: int | None = None,
+        align: str = "left",
+    ) -> None:
+        """Add a column definition.
+
+        Args:
+            name: Column header text.
+            width: Fixed width. Auto-calculated if None.
+            min_width: Minimum column width.
+            max_width: Maximum column width.
+            align: "left", "center", or "right".
+        """
+        self._columns.append({
+            "name": name,
+            "width": width,
+            "min_width": min_width,
+            "max_width": max_width,
+            "align": align,
+        })
+
+    def add_row(self, *cells: str) -> None:
+        """Add a data row."""
+        self._rows.append(list(cells))
+
+    def sort(self, col_idx: int, ascending: bool = True) -> None:
+        """Sort rows by column index."""
+        self._sort_col = col_idx
+        self._sort_asc = ascending
+        if col_idx < len(self._columns):
+            self._rows.sort(
+                key=lambda r: r[col_idx] if col_idx < len(r) else "",
+                reverse=not ascending,
+            )
+
+    def _compute_widths(self, max_total: int = 120) -> list[int]:
+        """Calculate optimal column widths."""
+        n = len(self._columns)
+        if n == 0:
+            return []
+
+        try:
+            term_w = _shutil.get_terminal_size().columns
+        except Exception:
+            term_w = 80
+        available = min(max_total, term_w - 2)  # -2 for padding
+
+        # Fixed widths first
+        widths = []
+        for col in self._columns:
+            w = col.get("width")
+            if w is not None:
+                w = max(col.get("min_width", 4), w)
+                if col.get("max_width"):
+                    w = min(w, col["max_width"])
+                widths.append(w)
+            else:
+                widths.append(-1)  # marker for auto
+
+        # Auto-calculate remaining
+        fixed_used = sum(w for w in widths if w > 0) + (n - 1) * 2  # gaps
+        remaining = available - fixed_used
+        auto_cols = [i for i, w in enumerate(widths) if w < 0]
+        if auto_cols:
+            per_col = max(4, remaining // len(auto_cols))
+            for i in auto_cols:
+                col = self._columns[i]
+                # Check content widths
+                max_cell = len(col["name"])
+                for row in self._rows:
+                    if i < len(row):
+                        max_cell = max(max_cell, len(str(row[i])))
+                w = max(per_col, max_cell + 2)
+                w = max(col.get("min_width", 4), w)
+                if col.get("max_width"):
+                    w = min(w, col["max_width"])
+                widths[i] = w
+
+        return [max(4, w) for w in widths]
+
+    def _align_text(self, text: str, width: int, align: str) -> str:
+        """Align text within a fixed width."""
+        s = str(text)
+        if len(s) > width:
+            s = s[:width - 1] + _BOX['dots']
+        if align == "right":
+            return s.rjust(width)
+        elif align == "center":
+            return s.center(width)
+        else:
+            return s.ljust(width)
+
+    def render(self) -> str:
+        """Render the full table to a string."""
+        if not self._columns:
+            return ""
+
+        widths = self._compute_widths()
+        n = len(self._columns)
+
+        # Use border style
+        box = _get_border("single")
+        h, v = box['h'], box['v']
+        lj, rj, xj = box['l'], box['r'], box['x']
+        tj, bj = box['t'], box['b']
+
+        lines = []
+
+        # Optional separator line helper
+        def _sep(left: str, mid: str, right: str) -> str:
+            parts = [left]
+            for i, w in enumerate(widths):
+                parts.append(h * (w + 2))
+                if i < n - 1:
+                    parts.append(mid)
+            parts.append(right)
+            return f"{_C.DIM}{''.join(parts)}{_C.RST}"
+
+        # Title
+        if self.title:
+            lines.append(f"\n{_C.BLD}{self.title}{_C.RST}\n")
+
+        # Top border
+        lines.append(_sep(box['tl'], tj, box['tr']))
+
+        # Header row
+        header_parts = [f"{_C.DIM}{v}{_C.RST}"]
+        for i, col in enumerate(self._columns):
+            name = col["name"]
+            # Add sort indicator
+            if self._sort_col == i:
+                arrow = _BOX['uarr'] if self._sort_asc else _BOX['darr']
+                name = f"{name}{arrow}"
+            header_parts.append(
+                f" {_C.BLD}{self._align_text(name, widths[i], 'left')}{_C.RST} "
+            )
+            header_parts.append(f"{_C.DIM}{v}{_C.RST}")
+        lines.append(''.join(header_parts))
+
+        # Header separator
+        lines.append(_sep(lj, xj, rj))
+
+        # Data rows
+        for row in self._rows:
+            row_parts = [f"{_C.DIM}{v}{_C.RST}"]
+            for i, cell in enumerate(row):
+                if i >= n:
+                    break
+                align = self._columns[i]["align"] if i < n else "left"
+                row_parts.append(
+                    f" {self._align_text(cell, widths[i], align)} "
+                )
+                row_parts.append(f"{_C.DIM}{v}{_C.RST}")
+            # Fill missing columns
+            for i in range(len(row), n):
+                row_parts.append(f" {'':<{widths[i]}} ")
+                row_parts.append(f"{_C.DIM}{v}{_C.RST}")
+            lines.append(''.join(row_parts))
+
+        # Bottom border
+        lines.append(_sep(box['bl'], bj, box['br']))
+
+        return '\n'.join(lines)
+
+    # ── Static convenience methods (backward compatible) ──
 
     @staticmethod
     def header(*cols: str) -> str:
-        """表格头行 (bold)"""
+        """表格头行 (bold) — 快速单行表头"""
         return '  '.join(f"{_C.BLD}{c}{_C.RST}" for c in cols)
 
     @staticmethod
     def row(*cols: str) -> str:
-        """表格数据行"""
+        """表格数据行 — 快速单行"""
         return '  '.join(cols)
 
     @staticmethod
     def separator(width: int = 52) -> str:
-        return f"{_C.DIM}{_BOX['h'] * width}{_C.RST}"
+        """分隔线"""
+        return Style.rule(width)
+
+
+# ═══ Tree ═══
+
+class Tree:
+    """树形结构渲染。支持 Unicode 树线字符，ASCII 自动降级。
+
+    Usage:
+        t = Tree("src/")
+        engine = t.add("engine/")
+        engine.add("core.py")
+        engine.add("terminal_style.py")  # last child
+        t.add("tests/")
+        print(t)
+        # src/
+        # ├── engine/
+        # │   ├── core.py
+        # │   └── terminal_style.py
+        # └── tests/
+    """
+
+    def __init__(self, label: str, *, style: str = ""):
+        """Create a tree node.
+
+        Args:
+            label: Node label text.
+            style: Optional ANSI style for the label (e.g. "bold", "dim").
+        """
+        self.label = label
+        self.style = style
+        self.children: list["Tree"] = []
+
+    def add(self, label: str, *, style: str = "") -> "Tree":
+        """Add a child node and return it for chaining.
+
+        Args:
+            label: Child node label.
+            style: Optional ANSI style.
+
+        Returns:
+            The child Tree node, for further chaining.
+
+        Example:
+            t = Tree("root")
+            t.add("child1").add("grandchild")
+        """
+        child = Tree(label, style=style)
+        self.children.append(child)
+        return child
+
+    def _render_lines(self, prefix: str = "", is_last: bool = True) -> list[str]:
+        """Recursively render to a list of lines."""
+        lines = []
+
+        # Apply style to label
+        label = self.label
+        if self.style == "bold":
+            label = f"{_C.BLD}{label}{_C.RST}"
+        elif self.style == "dim":
+            label = f"{_C.DIM}{label}{_C.RST}"
+        elif self.style == "info":
+            label = f"{_C.CYN}{label}{_C.RST}"
+        elif self.style == "success":
+            label = f"{_C.GRN}{label}{_C.RST}"
+        elif self.style == "warn":
+            label = f"{_C.YLW}{label}{_C.RST}"
+        elif self.style == "error":
+            label = f"{_C.RED}{label}{_C.RST}"
+
+        # First line: this node
+        if prefix:
+            connector = _TREE['e'] if is_last else _TREE['b']
+            lines.append(f"{_C.DIM}{prefix}{connector}{_C.RST}{label}")
+        else:
+            # Root node — no prefix
+            lines.append(f"{_C.BLD}{label}{_C.RST}" if not self.style else label)
+
+        # Children
+        child_prefix = prefix + (_TREE['s'] if is_last else _TREE['c'])
+        for i, child in enumerate(self.children):
+            child_is_last = (i == len(self.children) - 1)
+            lines.extend(child._render_lines(child_prefix, child_is_last))
+
+        return lines
+
+    def __str__(self) -> str:
+        return '\n'.join(self._render_lines())
+
+    def render(self) -> str:
+        """Render the tree to a string (same as str(tree))."""
+        return str(self)
+
+
+# ═══ Progress Bar ═══
+
+class Progress:
+    """多任务进度条渲染器。支持描述、百分比、ETA、速度显示。
+
+    Usage:
+        p = Progress()
+        tid = p.add_task("Downloading...", total=100)
+        for i in range(100):
+            time.sleep(0.02)
+            p.update(tid, advance=1)
+            p.render()
+        p.finish(tid, "Download complete")
+
+        # 或者用上下文管理器：
+        with Progress.column("Processing files...") as p:
+            p.update(tid, advance=10)
+    """
+
+    def __init__(self):
+        self._tasks: dict[int, dict] = {}
+        self._next_id = 1
+        self._start_times: dict[int, float] = {}
+        self._lock = _threading.Lock()
+
+    def add_task(
+        self,
+        description: str = "",
+        total: float = 100.0,
+        *,
+        completed: float = 0.0,
+        visible: bool = True,
+    ) -> int:
+        """Register a new task and return its ID.
+
+        Args:
+            description: Task label shown next to the bar.
+            total: Total units (e.g. 100 for percentage, or bytes, items).
+            completed: Initial completed units.
+            visible: If False, don't render this task (hidden).
+        """
+        tid = self._next_id
+        self._next_id += 1
+        self._tasks[tid] = {
+            "description": description,
+            "total": max(1, total),
+            "completed": completed,
+            "visible": visible,
+            "finished": False,
+        }
+        self._start_times[tid] = _time.time()
+        return tid
+
+    def update(
+        self,
+        task_id: int,
+        *,
+        advance: float = 0.0,
+        completed: float | None = None,
+        description: str | None = None,
+    ) -> None:
+        """Update task progress.
+
+        Args:
+            task_id: Task ID from add_task().
+            advance: Amount to increment completed by.
+            completed: Set completed to an absolute value.
+            description: Change the task description.
+        """
+        if task_id not in self._tasks:
+            return
+        t = self._tasks[task_id]
+        if completed is not None:
+            t["completed"] = completed
+        else:
+            t["completed"] += advance
+        t["completed"] = min(t["completed"], t["total"])
+        if description is not None:
+            t["description"] = description
+
+    def finish(self, task_id: int, final_message: str = "") -> None:
+        """Mark task as finished. Renders a final line."""
+        if task_id not in self._tasks:
+            return
+        t = self._tasks[task_id]
+        t["finished"] = True
+        t["completed"] = t["total"]
+        if final_message:
+            t["description"] = final_message
+
+    def _format_time(self, secs: float) -> str:
+        """Human-readable time."""
+        if secs < 0.01:
+            return "0s"
+        if secs < 60:
+            return f"{secs:.0f}s"
+        if secs < 3600:
+            return f"{secs//60:.0f}m{secs%60:.0f}s"
+        h = secs // 3600
+        m = (secs % 3600) // 60
+        return f"{h:.0f}h{m:.0f}m"
+
+    def _format_size(self, n: float) -> str:
+        """Human-readable size/quantity."""
+        if n < 1000:
+            return f"{n:.0f}"
+        if n < 1_000_000:
+            return f"{n/1000:.1f}K"
+        if n < 1_000_000_000:
+            return f"{n/1e6:.1f}M"
+        return f"{n/1e9:.1f}G"
+
+    def _render_line(self, task_id: int, width: int) -> str:
+        """Render a single progress bar line."""
+        t = self._tasks[task_id]
+        desc = t["description"]
+        total = t["total"]
+        completed = t["completed"]
+        ratio = completed / total if total > 0 else 0
+        pct = ratio * 100
+
+        # ETA
+        elapsed = _time.time() - self._start_times.get(task_id, _time.time())
+        if ratio > 0.01:
+            eta_secs = (elapsed / ratio) - elapsed
+            eta_str = self._format_time(eta_secs)
+        else:
+            eta_str = "?"
+
+        # Speed
+        if elapsed > 0.1:
+            speed = completed / elapsed
+            speed_str = f"{self._format_size(speed)}/s"
+        else:
+            speed_str = ""
+
+        # Bar width
+        bar_total = max(10, width - len(desc) - 25)
+        filled = int(bar_total * ratio)
+
+        # Build bar
+        bar = (
+            f"{_C.GRN}{_BOX['bar_full'] * filled}{_C.RST}"
+            f"{_C.DIM}{_BOX['bar_light'] * max(0, bar_total - filled)}{_C.RST}"
+        )
+
+        # Compose line
+        left = f"  {desc:<24}"[:24]
+        info = f"{pct:5.1f}%"
+        if eta_str != "?" and not t["finished"]:
+            info += f"  eta {eta_str}"
+        if speed_str and not t["finished"]:
+            info += f" {_C.DIM}{speed_str}{_C.RST}"
+
+        return f"{left} {bar} {info}"
+
+    def render(self) -> None:
+        """Render all visible tasks to stdout (overwrites previous render).
+
+        Uses ANSI cursor-up sequences to rewrite in place.
+        Call this after each update() to show live progress.
+        """
+        try:
+            term_w = _shutil.get_terminal_size().columns
+        except Exception:
+            term_w = 80
+
+        visible = [
+            tid for tid, t in self._tasks.items()
+            if t.get("visible", True)
+        ]
+
+        if not visible:
+            return
+
+        with self._lock:
+            # Move cursor up to previous render position
+            prev_count = getattr(self, '_prev_line_count', 0)
+            if prev_count > 0:
+                _sys.stdout.write(f"\033[{prev_count}A")
+
+            for tid in visible:
+                line = self._render_line(tid, term_w)
+                _sys.stdout.write(f"\033[K{line}\n")
+
+            _sys.stdout.flush()
+            self._prev_line_count = len(visible)
+
+    def clear(self) -> None:
+        """Remove progress bars from screen."""
+        prev = getattr(self, '_prev_line_count', 0)
+        if prev > 0:
+            _sys.stdout.write(f"\033[{prev}A")
+            for _ in range(prev):
+                _sys.stdout.write("\033[K\n")
+            _sys.stdout.write(f"\033[{prev}A")
+            _sys.stdout.flush()
+            self._prev_line_count = 0
+
+    @staticmethod
+    def column(description: str = "", total: float = 100.0):
+        """Context manager for a single-task progress display.
+
+        Usage:
+            with Progress.column("Building...", total=3) as p:
+                tid = p._tasks[1]  # auto-created
+                p.update(1, advance=1); p.render()
+        """
+        # This is a simplified context manager
+        # For the full version, use the class directly
+        return _ProgressContext(description, total)
+
+
+class _ProgressContext:
+    """Internal context manager for Progress.column()."""
+
+    def __init__(self, description: str, total: float):
+        self._p = Progress()
+        self._tid = self._p.add_task(description, total=total)
+
+    def __enter__(self):
+        return self._p
+
+    def __exit__(self, *args):
+        self._p.clear()
 
 
 # ═══ Spinner ═══
@@ -486,7 +1229,7 @@ class Spinner:
         self.text = text
         self._idx = 0
         self._running = False
-        self._thread: _threading.Thread = None
+        self._thread: _threading.Thread | None = None
         self._use_unicode = SUPPORT_UNICODE
 
     def _spin(self):
@@ -531,8 +1274,13 @@ def writeln(s: str = ""):
 
 if __name__ == '__main__':
     print(Style.header("Terminal Style Demo"))
+
+    # ── Basic Styles ──
     print(Style.bold("Bold text"))
     print(Style.dim("Dim text"))
+    print(Style.italic("Italic text"))
+    print(Style.underline("Underline text"))
+    print(Style.reverse("Reversed text"))
     print(Style.success("Success!"))
     print(Style.warn("Warning"))
     print(Style.error("Error"))
@@ -545,17 +1293,102 @@ if __name__ == '__main__':
     print(f"  {Style.fail()} Build failed")
     print(f"  {Style.pending()} In progress")
 
-    print(Style.subheader("Box Demo"))
-    print(Box.card("Test Card", [
-        f"{Style.bold('Key')}  {Style.muted('value')}",
-        f"{Style.success('OK')}  All checks passed",
-        "",
-        f"{Style.warn('!')}  1 warning found",
-    ]))
+    # ── RGB Colors ──
+    print(Style.subheader("RGB Colors"))
+    print(f"  {Style.rgb('Orange text', 255, 136, 0)}")
+    print(f"  {Style.hex('Purple via hex', '#9966ff')}")
 
-    print(Style.subheader("Status Table"))
+    # ── OSC 8 Link ──
+    print(Style.subheader("Hyperlinks (OSC 8)"))
+    print(f"  Open: {Style.link('https://github.com/Textualize/rich', 'Rich on GitHub')}")
+    file_link = Style.link(
+        'file:///C:/Users/z1439/OneDrive/Desktop/引擎/src/engine/core.py',
+        'core.py',
+    )
+    print(f"  File: {file_link}")
+
+    # ── Rules ──
+    print(Style.subheader("Rule Variants"))
+    print(Style.rule(40, style="single"))
+    print(Style.rule(40, style="double"))
+    print(Style.rule(40, style="heavy"))
+    print(Style.rule(40, style="dotted"))
+    print(Style.rule(40, title="Section 1", style="double"))
+    print(Style.rule(40, title="README", style="heavy"))
+
+    # ── Box Cards ──
+    print(Style.subheader("Box Cards — Border Styles"))
+    for bs in Box.BORDER_STYLES:
+        print(Box.card(f" {bs} ", [
+            f"{Style.bold('Key')}  {Style.muted('value')}",
+            f"{Style.success('OK')}  All checks passed",
+        ], width=36, border_style=bs))
+
+    # ── Tree ──
+    print(Style.subheader("Tree Rendering"))
+    t = Tree("src/engine/")
+    t.add("core.py")
+    mod = t.add("terminal_style.py", style="bold")
+    mod.add("Style class")
+    mod.add("Box class")
+    mod.add("Table class")
+    t.add("brain.py")
+    tests = t.add("tests/", style="dim")
+    tests.add("test_core.py")
+    tests.add("test_terminal.py")
+    print(t)
+
+    # ── Enhanced Table ──
+    print(Style.subheader("Enhanced Table"))
+    tbl = Table(title="Build Results")
+    tbl.add_column("Check", width=16)
+    tbl.add_column("Status", align="center")
+    tbl.add_column("Time", align="right")
+    tbl.add_row(f"{Style.ok()} Syntax", Style.success("PASS"), "1.2s")
+    tbl.add_row(f"{Style.ok()} Tests", Style.success("67/67"), "5.3s")
+    tbl.add_row(f"{Style.fail()} Lint", Style.error("3 issues"), "0.8s")
+    tbl.sort(2, ascending=True)
+    print(tbl.render())
+
+    # ── Progress Bar Demo ──
+    print(Style.subheader("Progress Bar"))
+    p = Progress()
+    tid = p.add_task("Loading modules...", total=100)
+    for i in range(0, 101, 25):
+        p.update(tid, completed=i)
+        p.render()
+        if i < 100:
+            _time.sleep(0.15)
+    p.finish(tid, f"Done! {Style.ok()}")
+    p.render()
+    print()  # extra newline
+
+    # Multi-task progress
+    print(Style.subheader("Multi-Task Progress"))
+    mp = Progress()
+    t1 = mp.add_task("Downloading assets...", total=100)
+    t2 = mp.add_task("Compiling shaders...", total=50)
+    t3 = mp.add_task("Indexing files...", total=200)
+    for step in range(0, 101, 20):
+        mp.update(t1, completed=step)
+        mp.update(t2, completed=min(50, step * 0.5))
+        mp.update(t3, completed=min(200, step * 2))
+        mp.render()
+        if step < 100:
+            _time.sleep(0.1)
+    mp.finish(t1, f"Assets {Style.ok()}")
+    mp.finish(t2, f"Shaders {Style.ok()}")
+    mp.finish(t3, f"Index {Style.ok()}")
+    mp.render()
+    print()
+
+    # ── Backward Compat Table ──
+    print(Style.subheader("Static Table (backward compat)"))
     print(Table.header("Check", "Status", "Time"))
     print(Table.separator(42))
     print(Table.row(f"{Style.ok()} Syntax", Style.success("PASS"), "1.2s"))
     print(Table.row(f"{Style.ok()} Tests", Style.success("67/67"), "5.3s"))
     print(Table.row(f"{Style.fail()} Lint", Style.error("3 issues"), "0.8s"))
+
+    print()
+    print(Style.dim("— All terminal_style features verified —"))

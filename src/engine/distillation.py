@@ -19,6 +19,7 @@ import json
 import re
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from src.engine.config import STATE_DIR, safe_read_text
 
@@ -169,8 +170,8 @@ class DistillationPipeline:
         # Normalize whitespace
         text = re.sub(r"\s+", " ", text)
 
-        facts = []
-        seen = set()
+        facts: list[dict[str, Any]] = []
+        seen: set[str] = set()
 
         for pattern in _FACT_PATTERNS:
             for match in re.finditer(pattern, text):

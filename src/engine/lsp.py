@@ -12,6 +12,7 @@ import re
 from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from src.engine.config import PROJECT_ROOT, STATE_DIR, safe_read_text
 
@@ -47,14 +48,14 @@ class Symbol:
 class SymbolIndex:
     """Full project symbol index with cross-references."""
 
-    def __init__(self, root_dir: str = None):
+    def __init__(self, root_dir: str | None = None):
         self.root = Path(root_dir) if root_dir else PROJECT_ROOT
         self.symbols: dict[str, list[Symbol]] = defaultdict(list)  # name → symbols
         self.by_file: dict[str, list[Symbol]] = defaultdict(list)
         self.cross_refs: dict[str, set[str]] = defaultdict(set)   # symbol → files that reference it
         self.index_file = SYMBOL_DIR / 'index.json'
         self.refs_file = SYMBOL_DIR / 'cross_refs.json'
-        self._built: datetime = None
+        self._built: datetime | None = None
 
     # ═══ Building ═══
 
@@ -80,6 +81,8 @@ class SymbolIndex:
         """Parse a Python file for symbols."""
         try:
             content = safe_read_text(fp)
+            if content is None:
+                return
             lines = content.split('\n')
         except Exception:
             return
@@ -132,6 +135,8 @@ class SymbolIndex:
         """Parse a PowerShell file for function definitions."""
         try:
             content = safe_read_text(fp)
+            if content is None:
+                return
             lines = content.split('\n')
         except Exception:
             return
@@ -188,7 +193,10 @@ class SymbolIndex:
         if not self.index_file.exists():
             return False
         try:
-            data = json.loads(safe_read_text(self.index_file))
+            raw = safe_read_text(self.index_file)
+            if raw is None:
+                return False
+            data = json.loads(raw)
             self._built = datetime.fromisoformat(data.get('built', '2000-01-01T00:00:00'))
             # Reconstruct symbols
             self.symbols.clear()
@@ -201,8 +209,10 @@ class SymbolIndex:
                     self.by_file[s['filepath']].append(sym)
             # Load cross refs
             if self.refs_file.exists():
-                refs_data = json.loads(safe_read_text(self.refs_file))
-                self.cross_refs = {k: set(v) for k, v in refs_data.get('cross_refs', {}).items()}
+                raw_refs = safe_read_text(self.refs_file)
+                if raw_refs is not None:
+                    refs_data = json.loads(raw_refs)
+                    self.cross_refs = {k: set(v) for k, v in refs_data.get('cross_refs', {}).items()}
             return True
         except Exception:
             return False
@@ -234,7 +244,7 @@ class SymbolIndex:
 
     def most_referenced(self, top_n: int = 20) -> list[dict]:
         """Find the most cross-referenced symbols (hubs)."""
-        scores = []
+        scores: list[dict[str, Any]] = []
         for name, refs in self.cross_refs.items():
             scores.append({
                 'name': name,
@@ -242,7 +252,7 @@ class SymbolIndex:
                 'ref_files': list(refs)[:5],
                 'defined_in': [s.filepath for s in self.symbols.get(name, [])],
             })
-        return sorted(scores, key=lambda x: -x['ref_count'])[:top_n]
+        return sorted(scores, key=lambda x: x['ref_count'], reverse=True)[:top_n]
 
     def broken_links(self) -> list[dict]:
         """Find symbols that are referenced but not defined (imports of non-existent things)."""
@@ -256,7 +266,7 @@ class SymbolIndex:
                 })
         return broken
 
-    def diff(self, old_index_file: str = None) -> dict:
+    def diff(self, old_index_file: str | None = None) -> dict:
         """Compare current index with previous build."""
         if not old_index_file:
             # Find most recent previous index
@@ -266,7 +276,10 @@ class SymbolIndex:
             old_index_file = str(backups[1])
 
         try:
-            old_data = json.loads(safe_read_text(old_index_file))
+            raw_old = safe_read_text(old_index_file)
+            if raw_old is None:
+                return {'status': 'failed to load old index'}
+            old_data = json.loads(raw_old)
         except Exception:
             return {'status': 'failed to load old index'}
 
@@ -298,7 +311,7 @@ class SymbolIndex:
 
     @property
     def stats(self) -> dict:
-        kinds = defaultdict(int)
+        kinds: dict[str, int] = defaultdict(int)
         for syms in self.symbols.values():
             for s in syms:
                 kinds[s.kind] += 1
@@ -324,7 +337,7 @@ class SymbolIndex:
         if not query_tokens:
             return []
 
-        scored = []
+        scored: list[dict[str, Any]] = []
         for name, syms in self.symbols.items():
             for s in syms:
                 target = f"{s.name} {s.docstring or ''}".lower()
@@ -348,7 +361,7 @@ class SymbolIndex:
                         'score': round(score, 3),
                     })
 
-        scored.sort(key=lambda x: -x['score'])
+        scored.sort(key=lambda x: x['score'], reverse=True)
         return scored[:top_n]
 
     def find_related(self, symbol_name: str, top_n: int = 10) -> list[dict]:
@@ -381,7 +394,8 @@ class SymbolIndex:
         ranked = sorted(related.items(), key=lambda x: -x[1])
         results = []
         for name, weight in ranked[:top_n]:
-            sym = self.symbols.get(name, [{}])[0]
+            syms_list = self.symbols.get(name, [])
+            sym = syms_list[0] if syms_list else None
             results.append({
                 'name': name,
                 'kind': sym.kind if sym else '?',
@@ -409,7 +423,7 @@ def lsp_diagnostics(filepath: str) -> dict:
     import subprocess as _sp
     fp = str(Path(filepath).resolve())
 
-    result = {'errors': [], 'warnings': [], 'total': 0}
+    result: dict[str, Any] = {'errors': [], 'warnings': [], 'total': 0}
 
     try:
         r = _sp.run(

@@ -8,6 +8,8 @@ Architecture:
   Brain: emotion detect, interoception, ErrorDB, intuition
   Evolve: self-healing, pattern detection, auto-rules
 """
+import collections as _collections
+import fnmatch as _fnmatch
 import glob as globmod
 
 # Force UTF-8 I/O to prevent cp1252 encoding errors on Windows.
@@ -23,6 +25,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 from datetime import datetime
 from pathlib import Path
@@ -151,7 +154,7 @@ from src.engine.progress_tracker import ProgressTracker
 from src.engine.selfheal import ErrorOracle
 from src.engine.selftest import TestRunner
 from src.engine.terminal_style import _C as _ANSI
-from src.engine.terminal_style import Box, Style, icons
+from src.engine.terminal_style import Box, Style, icons, Table
 
 # ═══ Tool modules ═══
 from src.tools.git import git_blame, git_diff, git_log, git_status
@@ -173,7 +176,7 @@ def _load_tasks():
     global _tcreate_store
     if _TASKS_FILE.exists():
         try:
-            _tcreate_store = json.loads(safe_read_text(_TASKS_FILE))
+            _tcreate_store = json.loads(safe_read_text(_TASKS_FILE) or "{}")
         except Exception:
             _tcreate_store = {}
 
@@ -290,7 +293,7 @@ def _sanitize_py_content(content: str, filepath: str = "") -> str:
             return '\n'.join(lines)
     return content
 
-def execute_tool(tool_name: str, tool_input: dict, cache: 'ContextCache' = None) -> str:
+def execute_tool(tool_name: str, tool_input: dict, cache: 'ContextCache | None' = None) -> str:
     """Execute a tool. Returns result string. Uses cache if provided."""
     # Check cache for read-only tools
     if cache and tool_name in ('Read', 'Glob', 'Grep'):
@@ -307,7 +310,18 @@ def execute_tool(tool_name: str, tool_input: dict, cache: 'ContextCache' = None)
     return result
 
 
-def _execute_tool_inner(tool_name: str, tool_input: dict) -> str:
+_symbol_index = None
+
+def _get_symbol_index():
+    """Lazy-load SymbolIndex singleton for SemanticSearch tool."""
+    global _symbol_index
+    if _symbol_index is None:
+        from src.engine.lsp import SymbolIndex
+        _symbol_index = SymbolIndex()
+    return _symbol_index
+
+
+def _execute_tool_inner(tool_name: str, tool_input: dict) -> str:  # pyright: ignore[reportGeneralTypeIssues]
     try:
         if tool_name == 'Read':
             fp = tool_input['file_path']
@@ -1062,9 +1076,10 @@ def _execute_tool_inner(tool_name: str, tool_input: dict) -> str:
         elif tool_name == 'SemanticSearch':
             query = tool_input['query']
             top_n = int(tool_input.get('top_n', 10))
-            if not self.symbols or not self.symbols.symbols:
-                self.symbols.build()
-            results = self.symbols.search_similar(query, top_n=top_n)
+            idx = _get_symbol_index()
+            if not idx.symbols:
+                idx.build()
+            results = idx.search_similar(query, top_n=top_n)
             if not results:
                 return f"No symbols found matching '{query}'. Try building index first."
             lines = [f"## Semantic search: '{query}'", ""]
@@ -1273,7 +1288,6 @@ def save_session(msgs):
     """
     import os as _os
     session_file = _session_file()
-    backup_file = Path(str(session_file) + '.bak')
     data = {
         "version": SESSION_VERSION,
         "saved_at": datetime.now().isoformat(),
@@ -1320,7 +1334,7 @@ def load_session():
         backup = Path(str(f) + '.bak')
         if backup.exists():
             try:
-                data = json.loads(safe_read_text(backup))
+                data = json.loads(safe_read_text(backup) or "{}")
                 if isinstance(data, list):
                     return data
                 return data.get("messages", [])
@@ -1462,20 +1476,20 @@ class Ralph:
 
         # ── Organs: pluggable subsystems composed from bones ──
         try:
-            from src.organs.core import CoreOrgan
-            from src.organs.brain import BrainOrgan
             from src.organs.autonomy import AutonomyOrgan
+            from src.organs.brain import BrainOrgan
+            from src.organs.coordination import CoordinationOrgan
+            from src.organs.core import CoreOrgan
+            from src.organs.diagnosis import DiagnosisOrgan
+            from src.organs.efficiency import EfficiencyOrgan
             from src.organs.enforcement import EnforcementOrgan
             from src.organs.evolution import EvolutionOrgan
+            from src.organs.heartbeat import HeartbeatOrgan
+            from src.organs.identity import IdentityOrgan
+            from src.organs.knowledge import KnowledgeOrgan
             from src.organs.learning import LearningOrgan
             from src.organs.memory import MemoryOrgan
-            from src.organs.heartbeat import HeartbeatOrgan
-            from src.organs.knowledge import KnowledgeOrgan
             from src.organs.tools import ToolsOrgan
-            from src.organs.efficiency import EfficiencyOrgan
-            from src.organs.diagnosis import DiagnosisOrgan
-            from src.organs.coordination import CoordinationOrgan
-            from src.organs.identity import IdentityOrgan
 
             self.core_organ = CoreOrgan(self)
             self.brain_organ = BrainOrgan()
@@ -1532,8 +1546,8 @@ class Ralph:
             gaps = self.gap_analyzer.analyze()
             if gaps:
                 system_content += '\n\n## Capability Gaps\n'
-                for g in gaps[:5]:
-                    system_content += f"- {g.domain}: {g.gap[:200]}\n"
+                for g in gaps.gaps[:5]:
+                    system_content += f"- {g.domain}: {g.gap_size:.0%} gap, {g.severity}\n"
         except Exception:
             pass
 
@@ -1611,10 +1625,10 @@ class Ralph:
                     f"[depends: {deps}]"
                 )
             lines.append(
-                f"\n  Strategy: parallel phase 1 (search + analyze) "
-                f"→ phase 2 (implement) → phase 3 (verify). "
-                f"Each specialist has 3-iteration budget. "
-                f"Use contract-bound I/O for clean handoffs."
+                "\n  Strategy: parallel phase 1 (search + analyze) "
+                "→ phase 2 (implement) → phase 3 (verify). "
+                "Each specialist has 3-iteration budget. "
+                "Use contract-bound I/O for clean handoffs."
             )
             return "\n".join(lines)
         except Exception:
@@ -1859,13 +1873,14 @@ class Ralph:
 
                 # ── ORACLE: pre-flight — known error patterns? ──
                 oracle_warning = None
+                oracle = None
                 try:
                     oracle = ErrorOracle()
                     oracle_warning = oracle.consult(tn, ti)
                 except Exception:
                     pass
 
-                if oracle_warning:
+                if oracle_warning and oracle:
                     count = 0
                     for entry in oracle._patterns.values():
                         if entry.get("tool") == tn:
@@ -1931,13 +1946,14 @@ class Ralph:
                 if result.startswith('ERROR:'):
                     # Try oracle first: exact pattern match with known fix
                     oracle_fix = None
+                    oracle2 = None
                     try:
                         oracle2 = ErrorOracle()
                         oracle_fix = oracle2.consult(tn, ti)
                     except Exception:
                         pass
 
-                    if oracle_fix and 'Known fix' in oracle_fix:
+                    if oracle_fix and 'Known fix' in oracle_fix and oracle2:
                         sys.stdout.write(
                             f"{D}  *{R} {Y}oracle{R} auto-correct: "
                             f"{oracle_fix[:150]}\n"
@@ -1951,9 +1967,10 @@ class Ralph:
                         if heal.get('fixed'):
                             # Validate heal before retry
                             try:
-                                valid = self.heal_validator.validate(heal)
-                                if not valid:
-                                    result = f"ERROR: Heal validation failed: {valid}"
+                                action = heal.get('action', '')
+                                filepath = ti.get('file_path', '')
+                                if self.heal_validator.should_block_repeat(filepath, action):
+                                    result = f"ERROR: Heal validation failed: {action} marked counterproductive"
                                     continue
                             except Exception:
                                 pass
@@ -2217,7 +2234,7 @@ class Ralph:
                 try:
                     gaps = self.gap_analyzer.analyze()
                     if gaps:
-                        print(f"{C}│{R} GAPS: {len(gaps)} capability gaps found")
+                        print(f"{C}│{R} GAPS: {len(gaps.gaps)} capability gaps found")
                 except Exception:
                     pass
 
@@ -2233,69 +2250,795 @@ class Ralph:
             # Adversarial evolution every 20 turns
             if self.turn_count % 20 == 0:
                 try:
-                    self.adversarial.challenge(self.evolution)
+                    self.adversarial.challenge(self.evolution)  # type: ignore[arg-type]
                     print(f"{C}│{R} ADVERSARIAL: evolution challenged")
                 except Exception:
                     pass
 
         # ── Session end ──
         print(f"{C}" + "─" * 48 + f"{R}")
-        elapsed_total = (datetime.now() - self.session_start).total_seconds()
         # Track progress
         try:
-            self.progress_tracker.record_session({
-                'turns': self.turn_count,
-                'elapsed': elapsed_total,
-                'model': _cfg.MODEL,
-            })
+            self.progress_tracker.snapshot(turn=self.turn_count)
         except Exception:
             pass
         # Absorb learnings into black_hole for next session
         try:
-            bh_absorb(source='session', data={
-                'turns': self.turn_count,
-                'errors': self.error_db.get_recurring() or [],
-                'timestamp': datetime.now().isoformat(),
-            })
+            bh_absorb(
+                summary=f"Session: {self.turn_count} turns",
+                fix="session_complete",
+                source="session",
+            )
         except Exception:
             pass
         # Preserve context for next session
         try:
-            self.context_preserver.save(self.messages[-20:])
+            self.context_preserver.save()
         except Exception:
             pass
         self._shutdown()
         save_session(self.messages)
 
     def repl(self):
-        """Interactive REPL loop. Simple blocking input — no stdin races."""
-        print("Ralph Engine — type /help for commands, Ctrl+C to exit")
+        """Terminal UI — persistent bottom bar + 7 advanced features.
 
-        while True:
+        FEATURES
+        ────────
+        1. ↑↓ history  — arrow-key navigation, persisted to ~/.ralph_history
+        2. Status bar  — live model, tokens, session time, spinner while running
+        3. PgUp/PgDn   — scroll back through captured output history
+        4. Multiline   — \\ at end of line continues to next line
+        5. Tab         — file-path + /command completion
+        6. Spinner     — animated braille spinner during LLM execution
+        7. Auto-expand — input bar grows when multiline content exceeds one row
+        """
+        import atexit as _atexit
+        import shutil as _shutil
+
+        # ═══════════════════════════════════════════════════════════
+        # TERMINAL LIFECYCLE
+        # ═══════════════════════════════════════════════════════════
+        def _reset_term():
             try:
-                sys.stdout.write("\n> ")
-                sys.stdout.flush()
-                try:
-                    user = sys.stdin.buffer.readline().decode(
-                        "utf-8", errors="replace"
-                    ).strip()
-                except (AttributeError, OSError):
-                    user = input("> ").strip()
-            except (EOFError, KeyboardInterrupt):
-                print("\nGoodbye.")
-                break
+                sys.stdout = _tui_orig_stdout
+                _tui_orig_stdout.write("\033[r")
+                _tui_orig_stdout.write("\033[?25h")
+                _tui_orig_stdout.write("\033[H\033[2J")
+                _tui_orig_stdout.flush()
+            except Exception:
+                pass
 
-            if not user:
-                continue
-            if user.startswith('/'):
-                self._handle_command(user)
+        def _tui_size():
+            try:
+                return _shutil.get_terminal_size()
+            except Exception:
+                return _os.terminal_size((80, 24))
+
+        _atexit.register(_reset_term)
+
+        # ═══════════════════════════════════════════════════════════
+        # SHARED STATE
+        # ═══════════════════════════════════════════════════════════
+        in_queue: queue.Queue = queue.Queue()
+        stop_evt = threading.Event()
+        _draw_lock = threading.Lock()
+        _EOF = object()
+        _in_text = ""
+        _in_lines = [""]         # multiline: list of lines, [""] = single-line
+        _cursor_col = 0          # cursor position within current line
+        _cursor_row = 0          # which line in multiline buffer
+
+        # ── History ──
+        _history: list[str] = []
+        _hist_idx = -1           # -1 = editing new, 0 = latest, ...
+        _hist_saved = ""         # saved text when browsing history
+        _hist_file = Path.home() / ".ralph_history"
+
+        def _load_history():
+            nonlocal _history
+            try:
+                if _hist_file.exists():
+                    raw = _hist_file.read_text(encoding="utf-8", errors="replace")
+                    _history = [ln.rstrip('\r') for ln in raw.split('\n')
+                                if ln.strip() and not ln.startswith('#')]
+                    _history = _history[-500:]  # keep last 500
+            except Exception:
+                pass
+
+        def _save_history():
+            try:
+                _hist_file.write_text("\n".join(_history[-500:]),
+                                      encoding="utf-8")
+            except Exception:
+                pass
+
+        _load_history()
+
+        # ── Output scrollback ring buffer ──
+        _output_lines = _collections.deque(maxlen=5000)
+        _line_acc = ""           # accumulates partial line for scrollback
+
+        # ── Runtime state ──
+        _is_running = False
+        _spinner_chars = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+        _spin_i = 0
+        _session_start = time.time()
+        _status_model = ""
+        _status_tokens = ""
+
+        # ═══════════════════════════════════════════════════════════
+        # THREAD-SAFE STDOUT with scrollback capture
+        # ═══════════════════════════════════════════════════════════
+        _tui_orig_stdout = sys.stdout
+
+        class _SyncWriter:
+            """Delegates to real stdout under draw_lock. Captures to ring."""
+            def write(self, s):
+                nonlocal _line_acc
+                with _draw_lock:
+                    ret = _tui_orig_stdout.write(s)
+                    _line_acc += s
+                    while '\n' in _line_acc:
+                        idx = _line_acc.index('\n')
+                        _output_lines.append(_line_acc[:idx])
+                        _line_acc = _line_acc[idx + 1:]
+                    return ret
+
+            def flush(self):
+                with _draw_lock:
+                    return _tui_orig_stdout.flush()
+
+            def writelines(self, lines):
+                with _draw_lock:
+                    return _tui_orig_stdout.writelines(lines)
+
+            def isatty(self):
+                return _tui_orig_stdout.isatty()
+
+            def fileno(self):
+                return _tui_orig_stdout.fileno()
+
+            @property
+            def encoding(self):
+                return getattr(_tui_orig_stdout, 'encoding', 'utf-8')
+
+            @property
+            def errors(self):
+                return getattr(_tui_orig_stdout, 'errors', 'replace')
+
+            @property
+            def buffer(self):
+                return _tui_orig_stdout.buffer
+
+            def __getattr__(self, name):
+                return getattr(_tui_orig_stdout, name)
+
+        sys.stdout = _SyncWriter()
+
+        # ═══════════════════════════════════════════════════════════
+        # RAW INPUT (extended keys → named strings)
+        # ═══════════════════════════════════════════════════════════
+        if sys.platform == 'win32':
+            import msvcrt as _msvcrt
+
+            _EXT_MAP = {
+                'H': 'up', 'P': 'down', 'K': 'left', 'M': 'right',
+                'I': 'pgup', 'Q': 'pgdn',
+                'G': 'home', 'O': 'end',
+                'S': 'del',
+            }
+
+            def _getch():
+                if not _msvcrt.kbhit():
+                    return None
+                ch = _msvcrt.getwch()
+                if ch in ('\x00', '\xe0'):
+                    try:
+                        ch2 = _msvcrt.getwch()
+                    except Exception:
+                        return None
+                    return _EXT_MAP.get(ch2)
+                if ch == '\r':
+                    return 'enter'
+                if ch == '\x08':
+                    return 'backspace'
+                if ch == '\t':
+                    return 'tab'
+                if ch == '\x1b':
+                    return 'esc'
+                if ch == '\x03':
+                    return 'ctrl_c'
+                if ch == '\x04':
+                    return 'ctrl_d'
+                if ch == '\x0c':
+                    return 'ctrl_l'
+                return ch  # printable string of length 1
+        else:
+            import select as _select
+            import tty as _tty
+            _tty.setcbreak(sys.stdin.fileno())
+
+            def _getch():
+                r, _, _ = _select.select([sys.stdin], [], [], 0)
+                if not r:
+                    return None
+                ch = sys.stdin.read(1)
+                if ch == '\x1b':
+                    # ESC sequence
+                    r2, _, _ = _select.select([sys.stdin], [], [], 0.01)
+                    if r2:
+                        ch2 = sys.stdin.read(1)
+                        if ch2 == '[':
+                            r3, _, _ = _select.select([sys.stdin], [], [], 0.01)
+                            if r3:
+                                ch3 = sys.stdin.read(1)
+                                _EXT_MAP2 = {
+                                    'A': 'up', 'B': 'down', 'C': 'right', 'D': 'left',
+                                    '5': 'pgup', '6': 'pgdn',
+                                    'H': 'home', 'F': 'end',
+                                    '3': 'del',
+                                }
+                                if ch3 == '~':
+                                    pass  # handled below
+                                return _EXT_MAP2.get(ch3)
+                        elif ch2 == 'O':
+                            r3, _, _ = _select.select([sys.stdin], [], [], 0.01)
+                            if r3:
+                                ch3 = sys.stdin.read(1)
+                                return {'H': 'home', 'F': 'end'}.get(ch3)
+                        return 'esc'
+                    return 'esc'
+                if ch == '\r':
+                    return 'enter'
+                if ch in ('\x7f',):
+                    return 'backspace'
+                if ch == '\t':
+                    return 'tab'
+                if ch == '\x03':
+                    return 'ctrl_c'
+                if ch == '\x04':
+                    return 'ctrl_d'
+                return ch
+
+        # ═══════════════════════════════════════════════════════════
+        # TAB COMPLETION ENGINE
+        # ═══════════════════════════════════════════════════════════
+        _tab_matches: list[str] = []
+        _tab_idx = 0
+        _tab_prefix = ""
+
+        def _find_completions(text: str) -> list[str]:
+            """Return sorted completions for current input text."""
+            if text.startswith('/'):
+                # Command completion
+                cmds = ['/help', '/status', '/model', '/cost', '/audit',
+                        '/evolve', '/skills', '/route', '/health', '/kg',
+                        '/test', '/reset', '/quit']
+                prefix = text.lower()
+                return [c for c in cmds if c.startswith(prefix)]
             else:
-                try:
-                    self.run(user)
-                except Exception as e:
-                    import traceback
-                    traceback.print_exc()
-                    print(f"\nError: {e}")
+                # File-path completion — complete the last token
+                tokens = text.rsplit(' ', 1)
+                prefix = tokens[-1] if tokens else text
+                if not prefix:
+                    return []
+                # Expand ~ and glob
+                expanded = _os.path.expanduser(prefix)
+                search = expanded + '*'
+                matches = globmod.glob(search)
+                # Also match dirs without the *
+                dir_search = expanded
+                if _os.path.isdir(dir_search) and not dir_search.endswith(
+                        ('/', '\\')):
+                    matches.extend(globmod.glob(dir_search + _os.sep + '*'))
+                # Deduplicate
+                seen = set()
+                result = []
+                for m in sorted(matches):
+                    # Reconstruct the match relative to the original prefix
+                    if prefix.endswith('/') or prefix.endswith('\\'):
+                        rel = prefix + _os.path.basename(m)
+                    else:
+                        base = _os.path.dirname(prefix)
+                        if base:
+                            rel = base + _os.sep + _os.path.basename(m)
+                        else:
+                            rel = m
+                    if _os.path.isdir(m) and not rel.endswith('/') and not rel.endswith('\\'):
+                        rel += '/' if '/' in prefix else '\\'
+                    if rel not in seen:
+                        seen.add(rel)
+                        result.append(rel)
+                return result[:20]  # limit to 20 matches
+
+        # ═══════════════════════════════════════════════════════════
+        # ANSI HELPERS
+        # ═══════════════════════════════════════════════════════════
+        D = _ANSI.DIM
+        R = _ANSI.RST
+        C = _ANSI.CYN
+        Y = _ANSI.YLW
+        G = _ANSI.GRN
+
+        def _fmt_time(secs: float) -> str:
+            if secs < 60:
+                return f"{secs:.0f}s"
+            if secs < 3600:
+                return f"{secs // 60:.0f}m {secs % 60:.0f}s"
+            return f"{secs // 3600:.0f}h {(secs % 3600) // 60:.0f}m"
+
+        # ═══════════════════════════════════════════════════════════
+        # RENDER: bottom bars
+        # ═══════════════════════════════════════════════════════════
+        def _input_height() -> int:
+            """How many rows the input area needs (1 + number of extra lines)."""
+            total_text = "\n".join(_in_lines)
+            sz = _tui_size()
+            usable = max(1, sz.columns - 4)
+            # Ceiling division: (a + b - 1) // b = ceil(a / b)
+            text_rows = (len(total_text) + usable - 1) // usable
+            return max(1, min(8, max(text_rows, len(_in_lines))))
+
+        def _draw_bars(show_text=None):
+            """Draw bottom bars: status row + input rows. Thread-safe."""
+            nonlocal _spin_i, _status_model, _status_tokens
+            try:
+                sz = _tui_size()
+                h, w = sz.lines, sz.columns
+            except Exception:
+                return
+
+            if show_text is None:
+                show_text = "\n".join(_in_lines)
+
+            in_rows = _input_height()
+            scroll_end = h - in_rows - 1  # -1 for status bar
+
+            with _draw_lock:
+                # ── Update scroll region ──
+                if scroll_end >= 2:
+                    _tui_orig_stdout.write(f"\033[1;{scroll_end}r")
+
+                # ── Save cursor ──
+                _tui_orig_stdout.write("\033[s")
+
+                # ── Status bar (row h - in_rows - 1) ──
+                srow = h - in_rows - 1
+                _tui_orig_stdout.write(f"\033[{srow};1H\033[2K")
+
+                # Build status segments
+                segs = []
+                if _status_model:
+                    segs.append(f"{C}{_status_model}{R}")
+                if _status_tokens:
+                    segs.append(f"{D}tk:{_status_tokens}{R}")
+                elapsed = _fmt_time(time.time() - _session_start)
+                segs.append(f"{D}{elapsed}{R}")
+                if _is_running:
+                    ch = _spinner_chars[_spin_i % len(_spinner_chars)]
+                    segs.insert(0, f"{Y}{ch}{R}")
+                    _spin_i += 1
+                segs.append(f"{D}↑↓ hist  ┤ multiline  Tab complete  "
+                            f"PgUp/PgDn scroll{R}")
+                _tui_orig_stdout.write("  " + "  ·  ".join(segs))
+
+                # ── Input rows ──
+                for i in range(in_rows):
+                    irow = h - in_rows + i + 1
+                    _tui_orig_stdout.write(f"\033[{irow};1H\033[2K")
+                    if i == 0:
+                        _tui_orig_stdout.write(f" {C}>{R} ")
+                    else:
+                        _tui_orig_stdout.write(f" {D}│{R} ")
+                    # Show the line content, or placeholder
+                    if i < len(_in_lines):
+                        ln = _in_lines[i]
+                        if ln:
+                            max_ln = max(1, w - 5)  # reserve space for prefix
+                            _tui_orig_stdout.write(ln[:max_ln])
+                        elif i == 0 and all(not l for l in _in_lines):
+                            _tui_orig_stdout.write(
+                                f"{D}(type your task...){R}")
+                    elif i == len(_in_lines):
+                        # Empty trailing line for continuation hint
+                        _tui_orig_stdout.write(f"{D}\\ to continue...{R}")
+
+                # ── Position cursor ──
+                if not _is_running:
+                    # Idle: cursor on input bar, visible
+                    crow = min(_cursor_row, len(_in_lines) - 1)
+                    ccol = min(_cursor_col, len(_in_lines[crow]) if crow < len(_in_lines) else 0)
+                    cur_y = h - in_rows + crow + 1
+                    cur_x = 4 + ccol  # 4 = " >  " prefix
+                    if cur_x <= w:
+                        _tui_orig_stdout.write(f"\033[{cur_y};{cur_x}H")
+                    _tui_orig_stdout.write("\033[?25h")
+                else:
+                    # Running: restore cursor to output area, hide it
+                    _tui_orig_stdout.write("\033[u")
+                    _tui_orig_stdout.write("\033[?25l")
+                _tui_orig_stdout.flush()
+
+        # ═══════════════════════════════════════════════════════════
+        # SCROLLBACK MODE
+        # ═══════════════════════════════════════════════════════════
+        _scrollback_active = False
+        _scroll_off = 0  # lines above bottom (0 = newest at bottom)
+
+        def _enter_scrollback():
+            nonlocal _scrollback_active, _scroll_off
+            _scrollback_active = True
+            _scroll_off = 0  # start at newest
+
+        def _exit_scrollback():
+            nonlocal _scrollback_active, _scroll_off
+            _scrollback_active = False
+            _scroll_off = 0
+            with _draw_lock:
+                sz = _tui_size()
+                h = sz.lines
+                in_rows = _input_height()
+                scroll_end = h - in_rows - 1
+                _tui_orig_stdout.write(f"\033[1;{scroll_end}r")
+                _tui_orig_stdout.write("\033[H\033[2J")
+                # Re-print last screenful of output
+                n_show = min(len(_output_lines), h - in_rows - 2)
+                for line in list(_output_lines)[-n_show:]:
+                    _tui_orig_stdout.write(line + "\n")
+                _tui_orig_stdout.flush()
+            _draw_bars()
+
+        def _render_scrollback():
+            """Render scrollback overlay."""
+            nonlocal _scroll_off
+            try:
+                sz = _tui_size()
+                h, w = sz.lines, sz.columns
+            except Exception:
+                return
+            # Reset scroll region to full screen
+            with _draw_lock:
+                _tui_orig_stdout.write("\033[r")
+                _tui_orig_stdout.write("\033[?25l")  # hide cursor
+                lines = list(_output_lines)
+                total = len(lines)
+                if total == 0:
+                    _tui_orig_stdout.write("\033[H\033[2J")
+                    _tui_orig_stdout.write(
+                        f"\033[{h//2};{w//2-10}H{D}(no output yet){R}")
+                    _tui_orig_stdout.write(
+                        f"\033[{h};1H\033[7m Esc/Q: back  "
+                        f"↑↓ PgUp PgDn: scroll {R}")
+                    _tui_orig_stdout.flush()
+                    return
+
+                # Clamp scroll offset
+                _scroll_off = max(0, min(_scroll_off, total - 1))
+                # Display area: rows 1 to h-1
+                disp_h = h - 1
+                start = max(0, total - disp_h - _scroll_off)
+                end = min(total, start + disp_h)
+                visible = lines[start:end]
+
+                _tui_orig_stdout.write("\033[H\033[2J")
+                for i, ln in enumerate(visible):
+                    # Strip ANSI? No — keep colors for authenticity.
+                    # Truncate to width
+                    truncated = ln[:w] if len(ln) > w else ln
+                    _tui_orig_stdout.write(truncated + "\n")
+
+                # Bottom status bar
+                pct = (total - _scroll_off) / max(total, 1) * 100
+                _tui_orig_stdout.write(
+                    f"\033[{h};1H\033[7m"
+                    f"  Scrollback: {start + 1}-{end} / {total} "
+                    f"({pct:.0f}%)  "
+                    f"│  ↑↓ PgUp PgDn: scroll  │  Esc/Q: back  │  "
+                    f"Home: newest  End: oldest"
+                    f"  \033[0m"
+                )
+                _tui_orig_stdout.flush()
+            # Scroll region stays full-screen until _exit_scrollback restores it
+
+        # ═══════════════════════════════════════════════════════════
+        # INITIAL TERMINAL SETUP
+        # ═══════════════════════════════════════════════════════════
+        sz = _tui_size()
+        h, w = sz.lines, sz.columns
+        in_rows = _input_height()
+        scroll_end = h - in_rows - 1
+        if scroll_end >= 2:
+            sys.stdout.write(f"\033[1;{scroll_end}r")
+        sys.stdout.write("\033[H")
+        sys.stdout.write("\033[?25l")
+        sys.stdout.flush()
+
+        # ═══════════════════════════════════════════════════════════
+        # INPUT DAEMON
+        # ═══════════════════════════════════════════════════════════
+        def _input_daemon():
+            nonlocal _in_text, _in_lines, _cursor_col, _cursor_row
+            nonlocal _history, _hist_idx, _hist_saved
+            nonlocal _tab_matches, _tab_idx, _tab_prefix
+            nonlocal _scroll_off
+
+            while not stop_evt.is_set():
+                ch = _getch()
+                if ch is None:
+                    time.sleep(0.02)
+                    continue
+
+                # ═══ Scrollback mode ═══
+                if _scrollback_active:
+                    if ch in ('esc', 'q', 'Q', 'ctrl_c'):
+                        _exit_scrollback()
+                    elif ch == 'up':
+                        _scroll_off = min(_scroll_off + 1,
+                                          max(0, len(_output_lines) - 1))
+                        _render_scrollback()
+                    elif ch == 'down':
+                        _scroll_off = max(_scroll_off - 1, 0)
+                        _render_scrollback()
+                    elif ch == 'pgup':
+                        sz = _tui_size()
+                        _scroll_off = min(_scroll_off + sz.lines - 2,
+                                          max(0, len(_output_lines) - 1))
+                        _render_scrollback()
+                    elif ch == 'pgdn':
+                        sz = _tui_size()
+                        _scroll_off = max(_scroll_off - sz.lines + 2, 0)
+                        _render_scrollback()
+                    elif ch == 'home':
+                        _scroll_off = max(0, len(_output_lines) - 1)
+                        _render_scrollback()
+                    elif ch == 'end':
+                        _scroll_off = 0
+                        _render_scrollback()
+                    continue
+
+                # ═══ History navigation ═══
+                if ch == 'up':
+                    if _history and _hist_idx < len(_history) - 1:
+                        if _hist_idx == -1:
+                            _hist_saved = "\n".join(_in_lines)
+                        _hist_idx += 1
+                        text = _history[-_hist_idx - 1]
+                        _in_lines = text.split('\n')
+                        _cursor_col = len(_in_lines[-1]) if _in_lines else 0
+                        _cursor_row = len(_in_lines) - 1
+                        _tab_matches = []
+                        _draw_bars()
+                    continue
+
+                if ch == 'down':
+                    if _hist_idx >= 1:
+                        _hist_idx -= 1
+                        text = _history[-_hist_idx - 1]
+                        _in_lines = text.split('\n')
+                        _cursor_col = len(_in_lines[-1]) if _in_lines else 0
+                        _cursor_row = len(_in_lines) - 1
+                        _tab_matches = []
+                        _draw_bars()
+                    elif _hist_idx == 0:
+                        _hist_idx = -1
+                        _in_lines = _hist_saved.split('\n')
+                        _cursor_col = len(_in_lines[-1]) if _in_lines else 0
+                        _cursor_row = len(_in_lines) - 1
+                        _tab_matches = []
+                        _draw_bars()
+                    continue
+
+                # ═══ Scrollback trigger ═══
+                if ch == 'pgup' and not _is_running:
+                    _enter_scrollback()
+                    _render_scrollback()
+                    continue
+
+                # ═══ Tab completion ═══
+                if ch == 'tab':
+                    if not _tab_matches or _tab_prefix != _in_lines[0]:
+                        _tab_prefix = _in_lines[0]
+                        _tab_matches = _find_completions(_tab_prefix)
+                        _tab_idx = -1
+                    if _tab_matches:
+                        _tab_idx = (_tab_idx + 1) % len(_tab_matches)
+                        match = _tab_matches[_tab_idx]
+                        # Replace the last token in the first line
+                        tokens = _in_lines[0].rsplit(' ', 1)
+                        if len(tokens) > 1:
+                            _in_lines[0] = tokens[0] + ' ' + match
+                        else:
+                            _in_lines[0] = match
+                        _cursor_col = len(_in_lines[0])
+                        _cursor_row = 0
+                        _draw_bars()
+                    continue
+
+                # ═══ Enter / multiline ═══
+                if ch == 'enter':
+                    # Check for backslash continuation
+                    if _in_lines and _in_lines[_cursor_row].rstrip().endswith('\\'):
+                        # Remove trailing backslash, start new line
+                        cur = _in_lines[_cursor_row].rstrip()[:-1]
+                        _in_lines[_cursor_row] = cur
+                        _cursor_row += 1
+                        _in_lines.insert(_cursor_row, "")
+                        _cursor_col = 0
+                        _draw_bars()
+                        continue
+
+                    # Submit
+                    text = "\n".join(l.rstrip() for l in _in_lines).strip()
+                    _in_lines = [""]
+                    _cursor_col = 0
+                    _cursor_row = 0
+                    _tab_matches = []
+                    _hist_idx = -1
+                    _hist_saved = ""
+                    _draw_bars("")
+                    if text:
+                        # Add to history
+                        if not _history or _history[-1] != text:
+                            _history.append(text)
+                            if len(_history) > 500:
+                                _history = _history[-500:]
+                        in_queue.put(text)
+                    continue
+
+                # ═══ Backspace ═══
+                if ch == 'backspace':
+                    if _tab_matches:
+                        _tab_matches = []
+                    if _cursor_col > 0 and _cursor_row < len(_in_lines):
+                        ln = _in_lines[_cursor_row]
+                        _in_lines[_cursor_row] = ln[:_cursor_col - 1] + ln[_cursor_col:]
+                        _cursor_col -= 1
+                    elif _cursor_row > 0:
+                        # Merge with previous line
+                        prev = _in_lines[_cursor_row - 1]
+                        cur = _in_lines[_cursor_row]
+                        _in_lines[_cursor_row - 1] = prev + cur
+                        _in_lines.pop(_cursor_row)
+                        _cursor_row -= 1
+                        _cursor_col = len(prev)
+                    _draw_bars()
+                    continue
+
+                # ═══ Ctrl+C ═══
+                if ch == 'ctrl_c':
+                    if _is_running:
+                        # During run, queue Ctrl+C to interrupt
+                        in_queue.put('\x03')
+                    else:
+                        in_queue.put(_EOF)
+                        break
+                    continue
+
+                # ═══ Ctrl+L — clear screen ═══
+                if ch == 'ctrl_l':
+                    sz = _tui_size()
+                    in_rows = _input_height()
+                    scroll_end = sz.lines - in_rows - 1
+                    with _draw_lock:
+                        if scroll_end >= 2:
+                            _tui_orig_stdout.write(f"\033[1;{scroll_end}r")
+                        _tui_orig_stdout.write("\033[H\033[2J")
+                        _tui_orig_stdout.flush()
+                    _draw_bars()
+                    continue
+
+                # ═══ Printable character ═══
+                if isinstance(ch, str) and len(ch) == 1 and ch >= ' ':
+                    if _tab_matches:
+                        _tab_matches = []
+                    if _cursor_row >= len(_in_lines):
+                        _in_lines.append("")
+                    ln = _in_lines[_cursor_row]
+                    _in_lines[_cursor_row] = ln[:_cursor_col] + ch + ln[_cursor_col:]
+                    _cursor_col += 1
+                    _draw_bars()
+                    continue
+
+                # Flush any pending scrollback render
+                # (for pgup during run mode — ignore, don't enter scrollback)
+
+        reader = threading.Thread(
+            target=_input_daemon, daemon=True, name="tui-input"
+        )
+        reader.start()
+
+        # ═══════════════════════════════════════════════════════════
+        # INITIAL RENDER
+        # ═══════════════════════════════════════════════════════════
+        # Update status from config
+        try:
+            import src.engine.config as _cfg
+            _status_model = getattr(_cfg, 'MODEL', '')
+        except Exception:
+            _status_model = ""
+        _draw_bars("")
+
+        # ═══════════════════════════════════════════════════════════
+        # MAIN LOOP
+        # ═══════════════════════════════════════════════════════════
+        try:
+            while True:
+                # Wait for input with periodic bar refresh
+                user = None
+                last_spin = time.time()
+                while user is None:
+                    try:
+                        user = in_queue.get(timeout=0.1)
+                    except queue.Empty:
+                        # Periodic refresh: bars + spinner + status
+                        now = time.time()
+                        if now - last_spin > 0.15 and not _scrollback_active:
+                            # Update status info
+                            try:
+                                if hasattr(self, 'token_budget'):
+                                    est = self.token_budget.estimate_input(
+                                        self.messages)
+                                    _status_tokens = f"{est // 1000}K"
+                            except Exception:
+                                pass
+                            _draw_bars()
+                            last_spin = now
+                        continue
+
+                # EOF
+                if user is _EOF:
+                    break
+
+                # Ctrl+C during run — handled by run() itself
+                if user == '\x03':
+                    continue
+
+                if not user:
+                    continue
+
+                # ═══ Flush pending shutdown output ═══
+                shutdown_buf = getattr(self, '_tui_shutdown_buf', '')
+                if shutdown_buf:
+                    self._tui_shutdown_buf = ""
+                    with _draw_lock:
+                        _tui_orig_stdout.write(shutdown_buf)
+                        _tui_orig_stdout.flush()
+
+                # ═══ Prepare scroll region for output ═══
+                # Use _tui_orig_stdout so ANSI cursor codes are NOT
+                # captured into scrollback buffer (would corrupt replay).
+                sz = _tui_size()
+                in_rows = _input_height()
+                scroll_end = sz.lines - in_rows - 1
+                if scroll_end >= 2:
+                    _tui_orig_stdout.write(f"\033[1;{scroll_end}r")
+                _tui_orig_stdout.write(f"\033[{scroll_end};1H\n")
+                _tui_orig_stdout.flush()
+
+                # ═══ Execute ═══
+                if user.startswith('/'):
+                    _is_running = True
+                    self._handle_command(user)
+                    _is_running = False
+                else:
+                    _is_running = True
+                    try:
+                        self.run(user)
+                    except KeyboardInterrupt:
+                        pass
+                    except Exception:
+                        import traceback as _tb
+                        _tb.print_exc()
+                    _is_running = False
+
+                # ═══ Save history + refresh bars ═══
+                _save_history()
+                _draw_bars()
+        finally:
+            stop_evt.set()
+            reader.join(timeout=1)
+            _save_history()
+            _reset_term()
 
     @staticmethod
     def _print_diff(old: str, new: str, filepath: str = "", context: int = 3):
@@ -2422,9 +3165,39 @@ class Ralph:
             sys.stdout.flush()
 
     def _shutdown(self):
-        """Session cleanup: fire on_session_end hooks once."""
-        if self.hooks:
-            self.hooks.trigger('on_session_end')
+        """Session cleanup: fire on_session_end hooks in background.
+
+        Hooks write to a temp buffer (not stdout) to prevent them
+        from corrupting the TUI input bar. Buffered output is flushed
+        to the scroll region before the next run() starts.
+        """
+        if not self.hooks:
+            return
+        if getattr(self, '_shutdown_running', False):
+            return
+
+        self._shutdown_running = True
+
+        def _run_shutdown():
+            buf = _io.StringIO()
+            old = sys.stdout
+            # Redirect to buffer so hook output doesn't hit the TUI
+            sys.stdout = buf
+            try:
+                self.hooks.trigger('on_session_end')
+            except Exception:
+                pass
+            finally:
+                sys.stdout = old
+                self._shutdown_running = False
+                # Store for main loop to flush at next safe point
+                self._tui_shutdown_buf = getattr(
+                    self, '_tui_shutdown_buf', '') + buf.getvalue()
+
+        t = threading.Thread(
+            target=_run_shutdown, daemon=True, name="shutdown-hooks"
+        )
+        t.start()
 
     def _verify_completion(self, prompt: str, response_text: str) -> dict:
         """Completion gate: verify the LLM actually finished the task.
@@ -2516,38 +3289,71 @@ class Ralph:
 
         if c == '/help':
             print(Style.header("Commands"))
-            print(Box.card("Core", [
-                f"{Style.bold('/help')}      {Style.muted('— this help')}",
-                f"{Style.bold('/status')}    {Style.muted('— engine state')}",
-                f"{Style.bold('/model')} {Style.muted('<m>')}  {Style.muted('— switch model')}",
-                f"{Style.bold('/cost')}      {Style.muted('— token/cost summary')}",
-                f"{Style.bold('/reset')}     {Style.muted('— reset session')}",
-                f"{Style.bold('/quit')}      {Style.muted('— exit')}",
-            ]))
-            print(Box.card("Inspection", [
-                f"{Style.bold('/audit')}     {Style.muted('— compliance audit')}",
-                f"{Style.bold('/health')}    {Style.muted('— health check')}",
-                f"{Style.bold('/kg')}        {Style.muted('— knowledge graph stats')}",
-                f"{Style.bold('/pkb')}       {Style.muted('— personal KB stats')}",
-                f"{Style.bold('/lsp')}       {Style.muted('— symbol index stats')}",
-                f"{Style.bold('/memory')}    {Style.muted('— memory layer stats')}",
-                f"{Style.bold('/cache')}     {Style.muted('— context cache stats')}",
-                f"{Style.bold('/budget')}    {Style.muted('— token budget status')}",
-                f"{Style.bold('/board')}     {Style.muted('— blackboard status')}",
-                f"{Style.bold('/friction')}  {Style.muted('— friction signal analysis')}",
-                f"{Style.bold('/immune')}    {Style.muted('— immune system status')}",
-                f"{Style.bold('/route')}     {Style.muted('— model routing stats')}",
-                f"{Style.bold('/govern')}    {Style.muted('— self-governance status')}",
-                f"{Style.bold('/autoloop')}  {Style.muted('— autonomous daemon stats')}",
-            ]))
-            print(Box.card("Actions", [
-                f"{Style.bold('/test')}      {Style.muted('— run self-tests')}",
-                f"{Style.bold('/evolve')}    {Style.muted('— self-evolution findings')}",
-                f"{Style.bold('/engrave')}   {Style.muted('— codex engraver (patterns)')}",
-                f"{Style.bold('/skills')}    {Style.muted('— crystallized skills')}",
-                f"{Style.bold('/repair')} {Style.muted('<file> <error>')}  {Style.muted('— code repair')}",
-                f"{Style.bold('/precommit')} {Style.muted('— pre-commit pipeline')}",
-            ]))
+            tbl = Table(title="")
+            tbl.add_column("Command", width=18)
+            tbl.add_column("Description")
+            tbl.add_row(f"{Style.bold('/help')}", "this help")
+            tbl.add_row(f"{Style.bold('/status')}", "engine state")
+            tbl.add_row(f"{Style.bold('/model')} {Style.muted('<m>')}", "switch model")
+            tbl.add_row(f"{Style.bold('/cost')}", "token/cost summary")
+            tbl.add_row(f"{Style.bold('/reset')}", "reset session")
+            tbl.add_row(f"{Style.bold('/quit')}", "exit")
+            tbl.add_row(f"{Style.bold('/audit')}", "compliance audit")
+            tbl.add_row(f"{Style.bold('/health')}", "health check")
+            tbl.add_row(f"{Style.bold('/kg')}", "knowledge graph stats")
+            tbl.add_row(f"{Style.bold('/pkb')}", "personal KB stats")
+            tbl.add_row(f"{Style.bold('/lsp')}", "symbol index stats")
+            tbl.add_row(f"{Style.bold('/memory')}", "memory layer stats")
+            tbl.add_row(f"{Style.bold('/cache')}", "context cache stats")
+            tbl.add_row(f"{Style.bold('/budget')}", "token budget status")
+            tbl.add_row(f"{Style.bold('/board')}", "blackboard status")
+            tbl.add_row(f"{Style.bold('/friction')}", "friction signal analysis")
+            tbl.add_row(f"{Style.bold('/immune')}", "immune system status")
+            tbl.add_row(f"{Style.bold('/route')}", "model routing stats")
+            tbl.add_row(f"{Style.bold('/govern')}", "self-governance status")
+            tbl.add_row(f"{Style.bold('/autoloop')}", "autonomous daemon stats")
+            tbl.add_row(f"{Style.bold('/test')}", "run self-tests")
+            tbl.add_row(f"{Style.bold('/evolve')}", "self-evolution findings")
+            tbl.add_row(f"{Style.bold('/engrave')}", "codex engraver (patterns)")
+            tbl.add_row(f"{Style.bold('/skills')}", "crystallized skills")
+            tbl.add_row(f"{Style.bold('/repair')} {Style.muted('<file> <err>')}", "code repair")
+            tbl.add_row(f"{Style.bold('/precommit')}", "pre-commit pipeline")
+            tbl.add_row(f"{Style.bold('/style')}", "demo terminal style system")
+            print(tbl.render())
+            print()
+
+        elif c == '/style':
+            from src.engine.terminal_style import (
+                Tree, Progress, SUPPORT_UNICODE, COLOR_ENABLED,
+            )
+            print(Style.header("Terminal Style System Demo"))
+            print(f"  Unicode: {Style.success(str(SUPPORT_UNICODE))}"
+                  f"  |  Color: {Style.success(str(COLOR_ENABLED))}")
+            print()
+            # Rule variants
+            for s in ("single", "double", "heavy", "dotted"):
+                print(f"  {Style.rule(30, style=s)}")
+            print(f"  {Style.rule(30, title=' CENTERED TITLE ', style='double')}")
+            # Border styles
+            print(Box.card(" border=rounded ",
+                [f"{Style.bold('Terminal')} {Style.success('✓')}",
+                 f"{Style.info('All styles')} {Style.dim('available')}"],
+                width=32, border_style="rounded"))
+            # Tree
+            t = Tree("引擎 Engine")
+            eng = t.add("engine/")
+            eng.add("core.py")
+            eng.add("terminal_style.py")
+            eng.add("brain.py")
+            enf = t.add("enforce/")
+            enf.add("gates.py")
+            enf.add("verify.py")
+            print(t)
+            # RGB
+            print(f"  {Style.rgb('█ True Color RGB █', 255, 100, 50)}")
+            print(f"  {Style.hex('█ Hex #00ccff █', '#00ccff')}")
+            # Link
+            print(f"  {Style.link('https://github.com', Style.bold('GitHub'))}")
 
         elif c == '/status':
             import src.engine.config as _cfg

@@ -194,7 +194,7 @@ class TaskDAG:
         self.nodes: dict[str, dict] = {}  # node_id → {agent, task, deps, status}
         self.results: dict[str, str] = {}
 
-    def add_node(self, node_id: str, agent_type: str, task: str, deps: list[str] = None):
+    def add_node(self, node_id: str, agent_type: str, task: str, deps: list[str] | None = None):
         """Add a task node with dependencies."""
         self.nodes[node_id] = {
             "agent": agent_type,
@@ -600,7 +600,7 @@ class MatrixOrchestrator:
     # Execute — the core matrix pipeline
     # ═══════════════════════════════════════════════════════════════
 
-    def execute(self, llm_call_fn, task: str, storm_outline: dict = None) -> dict:
+    def execute(self, llm_call_fn, task: str, storm_outline: dict | None = None) -> dict:
         """
         Full matrix execution:
 
@@ -804,7 +804,7 @@ class MatrixOrchestrator:
             f"{sum(1 for les in recent if les.get('refine_rounds', 0) > 0)}/10."
         )
 
-    def decompose(self, task: str, storm_outline: dict = None,
+    def decompose(self, task: str, storm_outline: dict | None = None,
                   use_cache: bool = True) -> TaskDAG:
         """Decompose a complex task into a DAG of specialist tasks.
 
@@ -1114,7 +1114,7 @@ def _generate_prompt_only(agent_type: str, task: str) -> str:
 
 
 # ── Hook registration ──
-_perspective_cache: dict[str, list[str]] = {}  # task_hash → perspectives
+_perspective_cache: dict[str, str] = {}  # task_hash → perspectives
 
 
 def _matrix_on_context_build(user_input: str, ctx_parts: list):

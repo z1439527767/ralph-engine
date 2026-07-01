@@ -48,7 +48,7 @@ class Counterfactual:
         self.what_if_wrong: str = ''     # Worst case if assumption is false
         self.answered: bool = False
 
-    def reason(self, impact_data: dict = None, light: bool = False) -> str:
+    def reason(self, impact_data: dict | None = None, light: bool = False) -> str:
         """Generate counterfactual reasoning.
 
         With impact_data: uses affected/severity/patterns for concrete advice.
@@ -264,7 +264,7 @@ class Metacognition:
             'loop_breaks_triggered': self.loop_breaks_triggered,
         }, indent=2))
 
-    def record_decision(self, approach: str, context: str = '', details: dict = None):
+    def record_decision(self, approach: str, context: str = '', details: dict | None = None):
         # Track consecutive same approach
         if approach == self.last_stuck_approach:
             self.consecutive_same_approach += 1
@@ -491,7 +491,7 @@ class Metacognition:
         """Return the highest-scoring approach based on historical outcomes."""
         if not self.strategy_scores:
             return 'read_first'
-        return max(self.strategy_scores, key=self.strategy_scores.get)
+        return max(self.strategy_scores, key=lambda k: self.strategy_scores.get(k, 0))
 
     def suggest_alternative(self, current_approach: str) -> str:
         """When stuck in a loop, suggest a different approach."""
@@ -611,7 +611,7 @@ class Metacognition:
 
         total_actions = sum(self.action_type_counts.values())
         if total_actions > 10:
-            dominant = max(self.action_type_counts, key=self.action_type_counts.get)
+            dominant = max(self.action_type_counts, key=lambda k: self.action_type_counts.get(k, 0))
             dominant_pct = self.action_type_counts[dominant] / total_actions
             if dominant_pct > 0.6:
                 lines.append(f"  DRIFT: {dominant} dominates {dominant_pct:.0%} of actions — potential tunnel vision")
@@ -627,7 +627,7 @@ class ThinkEngine:
     """Orchestrates hypothesis-verify cycles with metacognitive oversight."""
 
     def __init__(self):
-        self.active_cycle: ThinkCycle = None
+        self.active_cycle: ThinkCycle | None = None
         self.completed: list[dict] = []
         self.meta = Metacognition()
 

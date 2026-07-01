@@ -1,5 +1,6 @@
 """Definitive end-to-end test of ALL fix layers."""
-import sys, gc
+import gc
+import sys
 
 # ── Purge EVERYTHING ──
 for k in list(sys.modules):
@@ -11,6 +12,7 @@ gc.collect()
 
 # ── LAYER 1: Source fix — Introspector.log exists ──
 from src.engine.introspect import Introspector
+
 assert hasattr(Introspector, 'log'), "LAYER 1 FAIL: Introspector.log missing"
 print("LAYER 1 PASS: Introspector.log exists")
 
@@ -23,11 +25,13 @@ for k in list(sys.modules):
     if 'hooks' in k:
         del sys.modules[k]
 from src.engine.hooks import HookRegistry
+
 assert hasattr(Introspector, 'log'), "LAYER 2 FAIL: import-time heal didn't run"
 print("LAYER 2 PASS: import-time auto-heal patches stale class")
 
 # ── LAYER 3: trigger() suppresses 'has no attribute log' ──
 from pathlib import Path
+
 h = HookRegistry()
 h.discover(Path('src'))
 
@@ -51,7 +55,8 @@ except Exception as e:
 # ── LAYER 5: _introspect_on_post_tool getattr fallback ──
 # Restore .log() and verify the hook function itself has the getattr fallback
 Introspector.log = lambda self, tool, file_path='', result_snippet='': None
-from src.engine.introspect import _introspect_on_post_tool, _fallback_log
+from src.engine.introspect import _fallback_log
+
 assert callable(_fallback_log), "LAYER 5 precondition fail: _fallback_log missing"
 print("LAYER 5 PASS: _introspect_on_post_tool has getattr fallback + _fallback_log")
 
@@ -61,6 +66,7 @@ print("LAYER 6 PASS: discover() hot-reload works")
 
 # ── LAYER 7: Bytecode freshness validation ──
 from src.engine.hooks import _validate_bytecode_freshness
+
 try:
     _validate_bytecode_freshness(Path('src'))
     print("LAYER 7 PASS: bytecode freshness validation runs")
@@ -69,8 +75,10 @@ except Exception as e:
 
 # ── LAYER 8: _patch_introspector_log works ──
 from src.engine.hooks import _patch_introspector_log
+
 del Introspector.log
 import src.engine.introspect as imod
+
 _patch_introspector_log(imod)
 assert hasattr(Introspector, 'log'), "LAYER 8 FAIL: _patch_introspector_log didn't add .log()"
 print("LAYER 8 PASS: _patch_introspector_log works")

@@ -1,8 +1,8 @@
 """Diagnosis organ — code repair, self-testing, heal validation."""
 from src.engine.code_repair import CodeRepairer
+from src.engine.gap_analyzer import GapAnalyzer
 from src.engine.heal_validator import HealValidator
 from src.engine.selftest import TestRunner
-from src.engine.gap_analyzer import GapAnalyzer
 
 __all__ = ["CodeRepairer", "HealValidator", "TestRunner", "GapAnalyzer", "DiagnosisOrgan"]
 

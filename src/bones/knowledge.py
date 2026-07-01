@@ -6,12 +6,12 @@ class KnowledgeGraphBone(ABC):
     """Entity-relationship graph: nodes, edges, causal chains, temporal analysis."""
 
     @abstractmethod
-    def add_node(self, node_type: str, label: str, data: dict = None) -> str:
+    def add_node(self, node_type: str, label: str, data: dict | None = None) -> str:
         """Add a node, return its id."""
         ...
 
     @abstractmethod
-    def find_nodes(self, node_type: str = None, query: str = None) -> list[dict]:
+    def find_nodes(self, node_type: str | None = None, query: str | None = None) -> list[dict]:
         """Search nodes by type and/or text query."""
         ...
 
@@ -26,7 +26,7 @@ class KnowledgeGraphBone(ABC):
         ...
 
     @abstractmethod
-    def find_causal_chains(self, start_error: str = None) -> list[list[str]]:
+    def find_causal_chains(self, start_error: str | None = None) -> list[list[str]]:
         """Find root-cause → error → fix chains."""
         ...
 

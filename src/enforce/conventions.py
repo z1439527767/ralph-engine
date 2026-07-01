@@ -62,7 +62,7 @@ class ConventionChecker:
         '\u2600-\u27BF'             # misc symbols (including check/x marks)
         ']')
 
-    def __init__(self, root_dir: str = None):
+    def __init__(self, root_dir: str | None = None):
         self.root = Path(root_dir) if root_dir else PROJECT_ROOT
         self.violations: list[ConventionViolation] = []
 
@@ -142,6 +142,8 @@ class ConventionChecker:
             return
         try:
             src_text = safe_read_text(fp)
+            if src_text is None:
+                return
             lines = src_text.split('\n')
             n = len(lines)
         except Exception:
@@ -496,7 +498,7 @@ class ConventionChecker:
                     f'Split the interface of `{cls_name}`.'))
 
 
-def lint_all(root_dir: str = None) -> list[ConventionViolation]:
+def lint_all(root_dir: str | None = None) -> list[ConventionViolation]:
     """Quick lint all src files."""
     return ConventionChecker(root_dir).scan_all()
 
@@ -506,7 +508,7 @@ def lint_file(fp: str) -> list[ConventionViolation]:
     return ConventionChecker().scan_file(fp)
 
 
-def lint_summary(root_dir: str = None) -> str:
+def lint_summary(root_dir: str | None = None) -> str:
     """Quick summary."""
     cc = ConventionChecker(root_dir)
     cc.scan_all()

@@ -67,6 +67,9 @@ class Grounder:
         for fp in result.files[:max_files]:
             try:
                 content = safe_read_text(fp)
+                if content is None:
+                    result.file_symbols[fp] = {"functions": [], "classes": [], "imports": []}
+                    continue
                 funcs = re.findall(r"^def\s+(\w+)", content, re.MULTILINE)
                 classes = re.findall(r"^class\s+(\w+)", content, re.MULTILINE)
                 imports = re.findall(

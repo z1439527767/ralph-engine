@@ -280,7 +280,7 @@ class PersonalKB:
         avg_decay = (
             sum(e.get("decay_score", 0) for e in self.entries.values()) / max(total, 1)
         )
-        sources = {}
+        sources: dict[str, int] = {}
         for e in self.entries.values():
             src = e.get("source", "unknown")
             sources[src] = sources.get(src, 0) + 1

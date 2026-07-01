@@ -63,7 +63,7 @@ class SymbolIndex:
 
     # ── Build (incremental) ───────────────────────────────────
 
-    def build(self, root: Path = None, incremental: bool = True):
+    def build(self, root: Path | None = None, incremental: bool = True):
         """Build or update the symbol index."""
         if root is None:
             root = PROJECT_ROOT / "src"
@@ -76,6 +76,8 @@ class SymbolIndex:
             rel = str(fp.relative_to(PROJECT_ROOT)).replace("\\", "/")
             try:
                 content = safe_read_text(fp)
+                if content is None:
+                    continue
             except Exception:
                 continue
             h = hashlib.md5(content.encode()).hexdigest()[:12]
@@ -108,6 +110,8 @@ class SymbolIndex:
         rel = str(fp.relative_to(PROJECT_ROOT)).replace("\\", "/")
         try:
             content = safe_read_text(fp)
+            if content is None:
+                return
             tree = ast.parse(content, filename=rel)
         except (SyntaxError, Exception):
             return
@@ -199,6 +203,8 @@ class SymbolIndex:
             rel = str(fp.relative_to(PROJECT_ROOT)).replace("\\", "/")
             try:
                 content = safe_read_text(fp)
+                if content is None:
+                    continue
                 tree = ast.parse(content, filename=rel)
             except Exception:
                 continue
@@ -307,7 +313,7 @@ class SymbolIndex:
         """Who calls this function?"""
         return self.symbols.get(symbol_name, {}).get("callers", [])
 
-    def find_symbols(self, query: str, kind: str = None) -> list[dict]:
+    def find_symbols(self, query: str, kind: str | None = None) -> list[dict]:
         """Search symbols by name substring."""
         results = []
         for name, data in self.symbols.items():

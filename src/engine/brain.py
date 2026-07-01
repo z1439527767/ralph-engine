@@ -14,6 +14,7 @@ import time
 from collections import Counter, defaultdict
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from src.engine.config import STATE_DIR, safe_read_text
 
@@ -68,7 +69,7 @@ def detect_emotion(text: str) -> str:
     Uses \b for ASCII patterns (word boundary works).
     Uses plain substring search for CJK (word boundary has no meaning in CJK).
     """
-    scores = defaultdict(float)
+    scores: defaultdict[str, float] = defaultdict(float)
     text_lower = text.lower()
 
     for emotion, groups in EMOTION_PATTERNS.items():
@@ -88,7 +89,7 @@ def detect_emotion(text: str) -> str:
 
     if not scores:
         return "FLOW"
-    return max(scores, key=scores.get)
+    return max(scores, key=lambda k: scores[k])
 
 
 # ═══ Emotion Modulation ═══
@@ -427,7 +428,7 @@ class IntrinsicMotivation:
 
     # ═══ Drive Modulation ═══
 
-    def tick(self, interoception_state: dict = None):
+    def tick(self, interoception_state: dict | None = None):
         """Called periodically (each turn or every N turns).
         Decays/boosts drives based on time and internal state.
         """
@@ -517,8 +518,8 @@ class IntrinsicMotivation:
         if self.autonomy > 0.4:
             try:
                 auto = self.autonomy_engine  # lazy-create
-                last = auto._last_radar_scan
-                if last is None or (now - last).total_seconds() > 300:
+                radar_last: datetime | None = auto._last_radar_scan
+                if radar_last is None or (now - radar_last).total_seconds() > 300:
                     em = self.exploration
                     ctx = {
                         "unexplored_files": list(em._files.keys()),
@@ -528,9 +529,10 @@ class IntrinsicMotivation:
                         ][:10],
                     }
                     # Observe recent errors
-                    if self.error_db and hasattr(self, "error_db"):
+                    error_db = getattr(self, "error_db", None)
+                    if error_db is not None:
                         try:
-                            for e in self.error_db._errors[-5:]:
+                            for e in error_db._errors[-5:]:
                                 auto.observe(
                                     "error", e["message"][:150], source="error_db", score=0.6
                                 )
@@ -644,7 +646,7 @@ class IntrinsicMotivation:
     def dominant_drive(self) -> str:
         """Which drive is currently strongest?"""
         dv = self.drive_vector
-        return max(dv, key=dv.get)
+        return max(dv, key=lambda k: dv[k])
 
     @property
     def behavior_mode(self) -> str:
@@ -840,7 +842,7 @@ class ExplorationMap:
 
         # ── Multi-instance sync ──
         self._dirty: bool = False
-        self._last_saved: datetime = None
+        self._last_saved: datetime | None = None
 
         self._load()
         if not self._files:
@@ -1211,7 +1213,7 @@ class ExplorationMap:
     def generate_questions(self, max_questions: int = 5) -> list[str]:
         """Generate concrete "I want to know..." questions from gaps."""
         self._ensure_fresh()
-        questions = []
+        questions: list[str] = []
         gaps = self.info_gaps(max_gaps=max_questions * 2)
 
         forms = [
@@ -1348,7 +1350,7 @@ ACTIVATION_DIR.mkdir(exist_ok=True)
 
 # ── Action templates: each drive maps to concrete action types ──
 # 每個模板定義了：觸發驅動、行動類型、生成什麼建議、冷卻時間
-IMPULSE_TEMPLATES = {
+IMPULSE_TEMPLATES: dict[str, dict[str, Any]] = {
     # ── Curiosity-driven ──
     "explore_unfamiliar": {
         "drive": "curiosity",
@@ -1510,7 +1512,7 @@ class CompetenceMastery:
     Persisted to ~/.ralph/mastery/
     """
 
-    def __init__(self, motivation: "IntrinsicMotivation" = None):
+    def __init__(self, motivation: "IntrinsicMotivation | None" = None):
         self._motivation = motivation
         self._state_file = MASTERY_DIR / "state.json"
         self._log_file = MASTERY_DIR / "mastery_log.jsonl"
@@ -1820,10 +1822,11 @@ class CompetenceMastery:
     def growth_velocity(self, top_n: int = 5) -> list[dict]:
         """Domains with highest recent improvement velocity."""
         ranked = sorted(
-            [{"domain": d, "velocity": v} for d, v in self._velocity.items()],
-            key=lambda x: -x["velocity"],
+            self._velocity.items(),
+            key=lambda item: item[1],
+            reverse=True,
         )
-        return ranked[:top_n]
+        return [{"domain": d, "velocity": v} for d, v in ranked[:top_n]]
 
     def stagnating_domains(self, min_attempts: int = 10) -> list[str]:
         """Domains with many attempts but no recent improvement."""
@@ -2067,7 +2070,7 @@ class ConnectionEngine:
         # ── Stats ──
         self._total_connections: int = 0
         self._aha_count: int = 0
-        self._last_analysis: datetime = None
+        self._last_analysis: datetime | None = None
 
         self._load()
 
@@ -2142,7 +2145,7 @@ class ConnectionEngine:
 
         # ── 2. Transitive chains (degree 2-3) ──
         for filepath in files_data:
-            visited = set()
+            visited: set[str] = set()
             self._trace_chains(filepath, filepath, 0, visited, files_data, discovery_log)
 
         # ── 3. Structural similarity ──
@@ -2364,7 +2367,7 @@ class ConnectionEngine:
 
     def _find_naming_clusters(self, files_data: dict) -> list[list[str]]:
         """Group files by shared naming patterns (prefix, suffix, stem)."""
-        stems = {}
+        stems: dict[str, list[str]] = {}
         for fp in files_data:
             fname = Path(fp).stem.lower()
             # Extract meaningful stems
@@ -2451,7 +2454,7 @@ class ConnectionEngine:
 
     def most_connected(self, top_n: int = 10) -> list[dict]:
         """Files with the most connections (graph hubs)."""
-        degree = defaultdict(int)
+        degree: defaultdict[str, int] = defaultdict(int)
         for a, targets in self._graph.items():
             degree[a] += len(targets)
             for b in targets:
@@ -2638,7 +2641,7 @@ class AutonomyEngine:
     Persisted to ~/.ralph/autonomy_engine/
     """
 
-    def __init__(self, motivation: "IntrinsicMotivation" = None):
+    def __init__(self, motivation: "IntrinsicMotivation | None" = None):
         self._motivation = motivation
         self._state_file = AUTONOMY_DIR / "state.json"
         self._log_file = AUTONOMY_DIR / "proposals.jsonl"
@@ -2659,7 +2662,7 @@ class AutonomyEngine:
         self._user_ignored: int = 0
 
         # ── Radar cooldown ──
-        self._last_radar_scan: datetime = None
+        self._last_radar_scan: datetime | None = None
 
         self._load()
 
@@ -2728,7 +2731,7 @@ class AutonomyEngine:
 
     # ═══ Radar: Synthesize Proposals ═══
 
-    def radar_scan(self, context: dict = None) -> list[dict]:
+    def radar_scan(self, context: dict | None = None) -> list[dict]:
         """
         Scan all signal sources and synthesize ranked improvement proposals.
 
@@ -3094,7 +3097,7 @@ class ProactiveCheckin:
         # What was already reported (avoid repeats)
         self._reported: set[str] = set()
         # Check-in cooldown (don't spam)
-        self._last_checkin: datetime = None
+        self._last_checkin: datetime | None = None
         self._cooldown_minutes: int = 3
         # Total check-ins
         self._total_checkins: int = 0
@@ -3348,7 +3351,7 @@ class AutonomousActivation:
     Cooldowns prevent the same action type from firing repeatedly.
     """
 
-    def __init__(self, motivation: "IntrinsicMotivation" = None):
+    def __init__(self, motivation: "IntrinsicMotivation | None" = None):
         self._motivation = motivation  # wired after init
         self._state_file = ACTIVATION_DIR / "state.json"
         self._log_file = ACTIVATION_DIR / "activation_log.jsonl"
@@ -3392,7 +3395,7 @@ class AutonomousActivation:
 
     # ═══ Core: generate impulses from current drive state ═══
 
-    def generate_impulses(self, context: dict = None) -> list[dict]:
+    def generate_impulses(self, context: dict | None = None) -> list[dict]:
         """Scan all drives and generate action impulses.
 
         context dict can contain:
@@ -3518,7 +3521,7 @@ class AutonomousActivation:
 
     # ═══ Impulse Execution ═══
 
-    def tick(self, context: dict = None) -> dict | None:
+    def tick(self, context: dict | None = None) -> dict | None:
         """Called each turn. Generates impulses, returns the strongest one
         that should fire, or None if nothing crosses the activation threshold.
 
@@ -3942,8 +3945,8 @@ class ConceptMatrix:
     def evaluate(
         self,
         problem: str,
-        candidates: list[str] = None,
-        context: dict = None,
+        candidates: list[str] | None = None,
+        context: dict | None = None,
     ) -> dict:
         """Score a problem/decision across all axes simultaneously.
 
@@ -4517,7 +4520,7 @@ def get_concept_matrix() -> ConceptMatrix:
 
 
 
-def generate_module_map(root_dir: str = None) -> str:
+def generate_module_map(root_dir: str | None = None) -> str:
     """Generate a compact module structure overview.
 
     Returns a Markdown-formatted string showing:
@@ -4564,6 +4567,8 @@ def generate_module_map(root_dir: str = None) -> str:
         rel = str(fp.relative_to(Path(root_dir).parent)).replace("\\", "/")
         try:
             code = safe_read_text(fp)
+            if code is None:
+                continue
         except Exception:
             continue
 
@@ -4641,6 +4646,8 @@ RALPH_HOOKS = {
 # Runs every 8 turns. Discovers hidden patterns spanning 3+ modules.
 
 _emergent_insight_instance = None
+from src.engine.insight_filter import is_actionable_insight
+
 _emergent_insight_turn = 0
 
 
@@ -4734,7 +4741,7 @@ class EmergentInsight:
         from datetime import timedelta
         now = datetime.now()
         day_ago = now - timedelta(hours=24)
-        recent_edges = defaultdict(int)
+        recent_edges: defaultdict[str, int] = defaultdict(int)
         for e in self.kg.edges:
             tl = e.get("hit_timeline", [])
             hits_24h = sum(1 for t in tl if t > day_ago.isoformat())
@@ -4790,11 +4797,34 @@ class EmergentInsight:
             except Exception:
                 pass
 
+        # 6. Loop 5: Consequences → Prevention (auto-register rules)
+        try:
+            from src.engine.auto_learner import AutoLearner
+            new_rules = AutoLearner.analyze_consequences()
+            if new_rules:
+                for r in new_rules:
+                    insights.append({
+                        "type": "auto_prevention_rule",
+                        "severity": r.get("severity", "medium"),
+                        "msg": (
+                            f"Auto-created prevention rule '{r['rule_id']}' "
+                            f"after {r['count']}x blocks of pattern: {r['pattern'][:60]}"
+                        ),
+                        "rule_id": r["rule_id"],
+                        "pattern": r["pattern"],
+                        "count": r["count"],
+                    })
+        except Exception:
+            pass
+
         self._cached_insights = insights
         self._save_insights(insights)
 
+        # ── Quality gate: filter noise before dispatch ──
+        actionable = [ins for ins in insights if is_actionable_insight(ins)]
+
         # ── Dispatch high-severity insights to Blackboard agents ──
-        for ins in insights:
+        for ins in actionable:
             if ins.get("severity") != "high":
                 continue
             try:
@@ -4825,7 +4855,7 @@ class EmergentInsight:
 
         return insights
 
-    def render(self, insights: list[dict] = None) -> str:
+    def render(self, insights: list[dict] | None = None) -> str:
         """Render insights as a formatted context block."""
         items = insights or self._cached_insights
         if not items:
@@ -4854,7 +4884,9 @@ class EmergentInsight:
         """Load previously saved insights."""
         try:
             if self._insights_file.exists():
-                return json.loads(safe_read_text(self._insights_file))
+                raw = safe_read_text(self._insights_file)
+                if raw is not None:
+                    return json.loads(raw)
         except Exception:
             pass
         return []

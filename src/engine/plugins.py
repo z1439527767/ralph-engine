@@ -15,10 +15,9 @@ Usage:
     registry.register_hook("on_init", my_init_fn)
     registry.register_command("/deploy", "Deploy project", deploy_fn)
 """
-import json
 from collections import defaultdict
 from pathlib import Path
-from typing import Any, Callable
+from typing import Callable
 
 
 class PluginRegistry:
@@ -157,26 +156,27 @@ class PluginRegistry:
 
 
 # ── Global registry ──
-_global_registry: PluginRegistry = None
+_global_registry: PluginRegistry | None = None
 
 
 def get_registry() -> PluginRegistry:
     global _global_registry
     if _global_registry is None:
         _global_registry = PluginRegistry()
+        reg = _global_registry
         # Register built-in commands
-        _global_registry.register_command(
+        reg.register_command(
             "/plugins", "List loaded plugins",
             lambda args: "\n".join(
-                [f"Plugins ({len(_global_registry._plugins)}):"]
-                + [f"  - {p}" for p in _global_registry._plugins]
+                [f"Plugins ({len(reg._plugins)}):"]
+                + [f"  - {p}" for p in reg._plugins]
             ) or "No plugins loaded."
         )
-        _global_registry.register_command(
+        reg.register_command(
             "/tools", "List available tools",
             lambda args: "\n".join(
-                [f"Tools ({len(_global_registry.tools)}):"]
-                + [f"  - {n}" for n in sorted(_global_registry.tools)]
+                [f"Tools ({len(reg.tools)}):"]
+                + [f"  - {n}" for n in sorted(reg.tools)]
             ) or "No tools registered."
         )
     return _global_registry

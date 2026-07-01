@@ -15,6 +15,7 @@ import json
 import os
 import re
 import socket
+import urllib.error
 import urllib.parse
 import urllib.request
 from html.parser import HTMLParser
@@ -80,7 +81,6 @@ class _TextExtractor(HTMLParser):
             self.skip += 1
             return
         # Check for hidden elements
-        style = ""
         for k, v in attrs:
             if k == "style" and any(h in (v or "").replace(" ", "")
                                      for h in self.HIDDEN_ATTRS):
@@ -160,12 +160,12 @@ def _http_get(url, timeout=15, headers=None, retries=1):
         except urllib.error.HTTPError as e:
             # 403/404/410/429 are client errors — don't retry
             return (None, f"HTTP {e.code}: {url}", url)
-        except (socket.timeout, TimeoutError) as e:
+        except (socket.timeout, TimeoutError):
             last_error = f"timeout after {timeout}s: {url}"
             if attempt < retries:
                 continue
             return (None, last_error, url)
-        except (ConnectionResetError, BrokenPipeError) as e:
+        except (ConnectionResetError, BrokenPipeError):
             last_error = f"connection reset: {url}"
             if attempt < retries:
                 continue

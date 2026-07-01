@@ -5,7 +5,6 @@ Rotation: keeps last N lines per log file (default 5000)
 Output: JSONL (one JSON object per line) — machine-parseable
 """
 import json
-import os
 from datetime import datetime
 from pathlib import Path
 
@@ -73,7 +72,7 @@ class Logger:
         except Exception:
             pass
 
-    def tail(self, n: int = 50, level: str = None) -> list[dict]:
+    def tail(self, n: int = 50, level: str | None = None) -> list[dict]:
         """Return last n log entries, optionally filtered by level."""
         try:
             p = self._path()
@@ -108,7 +107,7 @@ class Logger:
 class LogMixin:
     """Backward-compatible mixin using the Logger underneath."""
 
-    def __init__(self, log_file: Path = None):
+    def __init__(self, log_file: Path | None = None):
         if log_file:
             self._logger = Logger(log_file.parent, name=log_file.stem)
 
@@ -118,7 +117,7 @@ class LogMixin:
 
 
 # ── Global engine logger ──
-_engine_logger: Logger = None
+_engine_logger: Logger | None = None
 
 
 def get_logger() -> Logger:

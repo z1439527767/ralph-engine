@@ -55,7 +55,7 @@ class HealthMonitor:
 
     def __init__(self):
         self.checks_file = HEARTBEAT_DIR / 'health_checks.jsonl'
-        self.last_check: datetime = None
+        self.last_check: datetime | None = None
 
     def run_all(self) -> list[dict]:
         """Run all health checks. Returns list of findings."""
@@ -139,7 +139,7 @@ class HealthMonitor:
                 _log_error('_check_state_integrity', e, f'file={fp}')
         return errors
 
-    def _check_disk(self) -> dict:
+    def _check_disk(self) -> dict | None:
         """Warn if disk space is low."""
         try:
             import shutil
@@ -155,7 +155,7 @@ class HealthMonitor:
             _log_error('_check_disk', e)
         return None
 
-    def _check_stale_backups(self) -> dict:
+    def _check_stale_backups(self) -> dict | None:
         """Check for stale backup files."""
         backup_dir = STATE_DIR / 'backups'
         if not backup_dir.exists():
@@ -189,7 +189,7 @@ class HealthMonitor:
         errors = []
         cutoff = datetime.now() - timedelta(hours=24)
         content = safe_read_text(error_file)
-        if content is None:
+        if not content:
             return []
         for line in content.splitlines():
             if not line.strip():
@@ -213,7 +213,7 @@ class HealthMonitor:
                 })
         return findings
 
-    def _check_dependency_drift(self) -> dict:
+    def _check_dependency_drift(self) -> dict | None:
         """Check for unused or missing dependencies."""
         req_file = PROJECT_ROOT / 'requirements.txt'
         if not req_file.exists():
@@ -221,7 +221,7 @@ class HealthMonitor:
 
         # Check if all declared deps are importable
         raw = safe_read_text(req_file)
-        if raw is None:
+        if not raw:
             return None
         deps = raw.strip().split('\n')
         missing = []
@@ -347,7 +347,7 @@ class HealthMonitor:
 
         findings = []
         content = safe_read_text(self.checks_file)
-        if content is None:
+        if not content:
             return 'No health checks run yet.'
         for line in content.splitlines():
             if not line.strip():
@@ -467,7 +467,7 @@ class IdleExplorer:
                 continue
             try:
                 content = safe_read_text(fp)
-                if content is None:
+                if not content:
                     continue
                 lines = len(content.split('\n'))
                 if lines > 300:
@@ -625,7 +625,7 @@ class HeartbeatScheduler:
         self.health = HealthMonitor()
         self.explorer = IdleExplorer()
         self.dreamer = DreamEngine()
-        self.last_heartbeat: datetime = None
+        self.last_heartbeat: datetime | None = None
         self.heartbeat_count: int = 0
         self._load_state()
 

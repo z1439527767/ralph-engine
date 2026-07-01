@@ -230,7 +230,7 @@ class AutoLearner:
             combined_text = "\n\n".join(t[:3000] for _, t in raw_texts)
             sources = [url for url, _ in raw_texts]
 
-            distilled = {"empty": True}
+            distilled: dict = {"empty": True}
             if self.distillation:
                 try:
                     distilled = self.distillation.distill(
@@ -300,7 +300,150 @@ class AutoLearner:
             lines.append(f"  - {topic} ({ts}, {r.get('sources_used', 0)} sources)")
         return "\n".join(lines)
 
+    # ═══ Loop 5: Consequences → Prevention Rules ══════════════
+
     @staticmethod
+    def analyze_consequences() -> list[dict]:
+        """Analyze consequences.jsonl for recurring enforcement patterns.
+
+        When the same reason appears ≥ AUTO_RULE_MIN_OCCURRENCES times,
+        auto-creates a prevention rule via prevention_registry.auto_register().
+
+        This closes Loop 5: enforcement blocks → pattern detection →
+        automatic prevention rule creation.
+
+        Filters out:
+          - Test records (reason starts with 'Test:', or file is test files)
+          - Already-registered patterns (via prevention_registry.is_auto_registered)
+          - Patterns covered by existing manual rules
+
+        Returns:
+            List of newly created rule dicts (empty if nothing new)
+        """
+        from datetime import datetime as dt, timedelta
+        from src.enforce.prevention_registry import (
+            auto_register_prevention_rule,
+            is_auto_registered,
+            is_error_resolved,
+            AUTO_RULE_MIN_OCCURRENCES,
+            AUTO_RULE_WINDOW_HOURS,
+        )
+
+        enforcer_log = STATE_DIR / "enforce_consequences" / "consequences.jsonl"
+        if not enforcer_log.exists():
+            return []
+
+        now = dt.now()
+        cutoff = now - timedelta(hours=AUTO_RULE_WINDOW_HOURS)
+
+        try:
+            raw = enforcer_log.read_text(encoding="utf-8")
+            entries = [json.loads(line) for line in raw.splitlines() if line.strip()]
+        except Exception:
+            return []
+
+        # ── Filter: only blocked entries in window ──
+        blocks = [
+            e for e in entries
+            if e.get("consequence") == "blocked"
+            and e.get("ts", "") > cutoff.isoformat()
+        ]
+        if not blocks:
+            return []
+
+        # ── Filter out test contamination ──
+        # Test records have reason starting with "Test:" or file is a test file
+        real_blocks = [
+            b for b in blocks
+            if not b.get("reason", "").startswith("Test:")
+            and "test_4loops.py" not in b.get("file", "")
+            and "test_" not in b.get("file", "").split("/")[-1].split("\\")[-1][:5]
+            and b.get("gate") != "test"
+        ]
+        if not real_blocks:
+            return []
+
+        # ── Normalize and count ──
+        # Group by normalized reason (strip file paths, collapse whitespace)
+        normalized_reasons: dict[str, list[dict]] = {}
+        for b in real_blocks:
+            raw = b.get("reason", "").strip()
+            # Normalize: strip specific file paths, keep structure
+            norm = re.sub(r'[A-Za-z]:[/\\][\w/\\\.\-]+', '<file>', raw)
+            norm = re.sub(r'/\w+(?:/\w+)*\.\w+', '<file>', norm)
+            norm = re.sub(r"'\w+\.\w+'", "'<file>'", norm)
+            norm = re.sub(r'"[^"]{10,80}"', '"<path>"', norm)
+            norm = re.sub(r'\s+', ' ', norm).strip()
+            # Truncate for grouping
+            key = norm[:120]
+            if key not in normalized_reasons:
+                normalized_reasons[key] = []
+            normalized_reasons[key].append(b)
+
+        # ── Create rules for patterns exceeding threshold ──
+        created = []
+        for norm_reason, occurrences in normalized_reasons.items():
+            count = len(occurrences)
+            if count < AUTO_RULE_MIN_OCCURRENCES:
+                continue
+
+            # Skip if already auto-registered or covered
+            if is_auto_registered(norm_reason):
+                continue
+            if is_error_resolved(norm_reason):
+                continue
+
+            # Get representative metadata
+            sample = occurrences[0]
+            gate = sample.get("gate", "")
+            tool = sample.get("tool", "")
+
+            # Determine severity from count
+            if count >= AUTO_RULE_MIN_OCCURRENCES * 3:
+                severity = "high"
+            elif count >= AUTO_RULE_MIN_OCCURRENCES * 2:
+                severity = "medium"
+            else:
+                severity = "low"
+
+            rule_id = auto_register_prevention_rule(
+                norm_reason, count,
+                gate=gate, tool=tool,
+                severity=severity,
+            )
+
+            if rule_id:
+                created.append({
+                    "rule_id": rule_id,
+                    "pattern": norm_reason[:80],
+                    "count": count,
+                    "gate": gate,
+                    "tool": tool,
+                    "severity": severity,
+                })
+                # Also absorb into black_hole for context injection
+                try:
+                    from src.engine.black_hole import absorb as bh_absorb
+                    bh_absorb(
+                        summary=(
+                            f"[auto_rule] Created prevention rule for: "
+                            f"{norm_reason[:100]}"
+                        ),
+                        fix=(
+                            f"Auto-registered rule {rule_id} after {count}x blocks. "
+                            f"PreGate will now catch this before consequences."
+                        ),
+                        category="auto_prevention",
+                        severity="high",
+                        source="auto_learner",
+                        fingerprints=f"auto_rule {rule_id}"
+                    )
+                except Exception:
+                    pass
+
+        return created
+
+    # ═══ Query building ═══════════════════════════════════════
     def _build_search_query(error_context: str, tool_name: str = "") -> str:
         """Build a search query from an error context.
 
