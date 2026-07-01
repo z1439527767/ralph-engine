@@ -2508,7 +2508,14 @@ class Ralph:
         _tab_prefix = ""
 
         def _find_completions(text: str) -> list[str]:
-            """Return sorted completions for current input text."""
+            """Return sorted completions for current input text.
+
+            Sources (in priority order):
+              1. /commands        — slash-command completion
+              2. File paths       — glob-based, last-token aware
+              3. History          — substring match on past commands
+              4. Symbols          — from LSP SymbolIndex (functions, classes)
+            """
             if text.startswith('/'):
                 # Command completion
                 cmds = ['/help', '/status', '/model', '/cost', '/audit',
@@ -2516,40 +2523,65 @@ class Ralph:
                         '/test', '/reset', '/quit']
                 prefix = text.lower()
                 return [c for c in cmds if c.startswith(prefix)]
-            else:
-                # File-path completion — complete the last token
-                tokens = text.rsplit(' ', 1)
-                prefix = tokens[-1] if tokens else text
-                if not prefix:
-                    return []
-                # Expand ~ and glob
-                expanded = _os.path.expanduser(prefix)
-                search = expanded + '*'
-                matches = globmod.glob(search)
-                # Also match dirs without the *
-                dir_search = expanded
-                if _os.path.isdir(dir_search) and not dir_search.endswith(
-                        ('/', '\\')):
-                    matches.extend(globmod.glob(dir_search + _os.sep + '*'))
-                # Deduplicate
-                seen = set()
-                result = []
-                for m in sorted(matches):
-                    # Reconstruct the match relative to the original prefix
-                    if prefix.endswith('/') or prefix.endswith('\\'):
-                        rel = prefix + _os.path.basename(m)
+
+            # ── Extract the token being completed ──
+            tokens = text.rsplit(' ', 1)
+            prefix = tokens[-1] if tokens else text
+            if not prefix:
+                return []
+
+            results: list[str] = []
+            seen: set[str] = set()
+
+            # ── 1. File-path completion ──
+            expanded = _os.path.expanduser(prefix)
+            search = expanded + '*'
+            matches = globmod.glob(search)
+            if _os.path.isdir(expanded) and not expanded.endswith(('/', '\\')):
+                matches.extend(globmod.glob(expanded + _os.sep + '*'))
+            for m in sorted(matches):
+                if prefix.endswith('/') or prefix.endswith('\\'):
+                    rel = prefix + _os.path.basename(m)
+                else:
+                    base = _os.path.dirname(prefix)
+                    if base:
+                        rel = base + _os.sep + _os.path.basename(m)
                     else:
-                        base = _os.path.dirname(prefix)
-                        if base:
-                            rel = base + _os.sep + _os.path.basename(m)
-                        else:
-                            rel = m
-                    if _os.path.isdir(m) and not rel.endswith('/') and not rel.endswith('\\'):
-                        rel += '/' if '/' in prefix else '\\'
-                    if rel not in seen:
-                        seen.add(rel)
-                        result.append(rel)
-                return result[:20]  # limit to 20 matches
+                        rel = m
+                if _os.path.isdir(m) and not rel.endswith('/') and not rel.endswith('\\'):
+                    rel += '/' if '/' in prefix else '\\'
+                if rel not in seen:
+                    seen.add(rel)
+                    results.append(rel)
+
+            # ── 2. History completion (prefix match on last token only) ──
+            # Only match commands whose first token starts with prefix —
+            # this prevents multi-word history entries from corrupting the
+            # line when tab replaces just the last token.
+            prefix_lower = prefix.lower()
+            for h in reversed(_history):
+                if len(results) >= 20:
+                    break
+                # Match the first word of history entry against prefix
+                h_first = h.split(' ', 1)[0]
+                if h_first.lower().startswith(prefix_lower) and h not in seen:
+                    seen.add(h)
+                    results.append(h_first)
+
+            # ── 3. Symbol completion (from LSP index, if built) ──
+            try:
+                sym_idx = getattr(self, 'symbols', None)
+                if sym_idx and getattr(sym_idx, 'symbols', None):
+                    for name in sorted(sym_idx.symbols.keys()):
+                        if len(results) >= 20:
+                            break
+                        if name.lower().startswith(prefix_lower) and name not in seen:
+                            seen.add(name)
+                            results.append(name)
+            except Exception:
+                pass
+
+            return results[:20]
 
         # ═══════════════════════════════════════════════════════════
         # ANSI HELPERS
@@ -2606,21 +2638,36 @@ class Ralph:
                 srow = h - in_rows - 1
                 _tui_orig_stdout.write(f"\033[{srow};1H\033[2K")
 
-                # Build status segments
-                segs = []
-                if _status_model:
-                    segs.append(f"{C}{_status_model}{R}")
-                if _status_tokens:
-                    segs.append(f"{D}tk:{_status_tokens}{R}")
-                elapsed = _fmt_time(time.time() - _session_start)
-                segs.append(f"{D}{elapsed}{R}")
+                # Build status bar using StatusBar component for layout
+                from src.engine.terminal_style import StatusBar as _SB
+
+                left_parts = []
                 if _is_running:
                     ch = _spinner_chars[_spin_i % len(_spinner_chars)]
-                    segs.insert(0, f"{Y}{ch}{R}")
+                    left_parts.append(f"{Y}{ch}{R}")
                     _spin_i += 1
-                segs.append(f"{D}↑↓ hist  ┤ multiline  Tab complete  "
-                            f"PgUp/PgDn scroll{R}")
-                _tui_orig_stdout.write("  " + "  ·  ".join(segs))
+                if _status_model:
+                    left_parts.append(f"{C}{_status_model}{R}")
+                left = " ".join(left_parts)
+
+                right_parts = []
+                if _status_tokens:
+                    right_parts.append(f"tk:{_status_tokens}")
+                right_parts.append(_fmt_time(time.time() - _session_start))
+                right = "  ·  ".join(right_parts)
+
+                # Center: keyboard hints (short form when narrow, full when wide)
+                if w >= 100:
+                    center = "↑↓ hist  ┤ multiline  Tab complete  PgUp/PgDn scroll"
+                elif w >= 70:
+                    center = "↑↓ hist  Tab complete  PgUp/PgDn scroll"
+                else:
+                    center = "↑↓ hist  Tab  PgUp scroll"
+
+                # StatusBar handles the left/center/right layout + inverse video
+                bar = _SB(left=left, center=center, right=right,
+                          width=w, variant="inverse")
+                _tui_orig_stdout.write(str(bar))
 
                 # ── Input rows ──
                 for i in range(in_rows):
@@ -2836,21 +2883,21 @@ class Ralph:
 
                 # ═══ Tab completion ═══
                 if ch == 'tab':
-                    if not _tab_matches or _tab_prefix != _in_lines[0]:
-                        _tab_prefix = _in_lines[0]
-                        _tab_matches = _find_completions(_tab_prefix)
+                    cur_line = _in_lines[_cursor_row] if _cursor_row < len(_in_lines) else ""
+                    if not _tab_matches or _tab_prefix != cur_line:
+                        _tab_prefix = cur_line
+                        _tab_matches = _find_completions(cur_line)
                         _tab_idx = -1
                     if _tab_matches:
                         _tab_idx = (_tab_idx + 1) % len(_tab_matches)
                         match = _tab_matches[_tab_idx]
-                        # Replace the last token in the first line
-                        tokens = _in_lines[0].rsplit(' ', 1)
+                        # Replace the last token on the cursor line
+                        tokens = cur_line.rsplit(' ', 1)
                         if len(tokens) > 1:
-                            _in_lines[0] = tokens[0] + ' ' + match
+                            _in_lines[_cursor_row] = tokens[0] + ' ' + match
                         else:
-                            _in_lines[0] = match
-                        _cursor_col = len(_in_lines[0])
-                        _cursor_row = 0
+                            _in_lines[_cursor_row] = match
+                        _cursor_col = len(_in_lines[_cursor_row])
                         _draw_bars()
                     continue
 
