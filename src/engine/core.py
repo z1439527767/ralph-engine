@@ -2612,7 +2612,7 @@ class Ralph:
             return max(1, min(8, max(text_rows, len(_in_lines))))
 
         def _draw_bars(show_text=None):
-            """Draw bottom bars: status row + input rows. Thread-safe."""
+            """Draw bottom bars: status row + completion preview + input rows. Thread-safe."""
             nonlocal _spin_i, _status_model, _status_tokens
             try:
                 sz = _tui_size()
@@ -2624,7 +2624,9 @@ class Ralph:
                 show_text = "\n".join(_in_lines)
 
             in_rows = _input_height()
-            scroll_end = h - in_rows - 1  # -1 for status bar
+            # ── Completion preview row (1 row when completions active) ──
+            comp_rows = 1 if _tab_matches else 0
+            scroll_end = h - in_rows - comp_rows - 1  # -1 for status bar
 
             with _draw_lock:
                 # ── Update scroll region ──
@@ -2634,8 +2636,8 @@ class Ralph:
                 # ── Save cursor ──
                 _tui_orig_stdout.write("\033[s")
 
-                # ── Status bar (row h - in_rows - 1) ──
-                srow = h - in_rows - 1
+                # ── Status bar (row h - in_rows - comp_rows - 1) ──
+                srow = h - in_rows - comp_rows - 1
                 _tui_orig_stdout.write(f"\033[{srow};1H\033[2K")
 
                 # Build status bar using StatusBar component for layout
@@ -2668,6 +2670,25 @@ class Ralph:
                 bar = _SB(left=left, center=center, right=right,
                           width=w, variant="inverse")
                 _tui_orig_stdout.write(str(bar))
+
+                # ── Completion preview (1 row above input) ──
+                if _tab_matches:
+                    crow = h - in_rows
+                    _tui_orig_stdout.write(f"\033[{crow};1H\033[2K")
+                    # Build compact candidate list
+                    max_cols = max(1, w - 4)
+                    preview = ""
+                    for i, m in enumerate(_tab_matches):
+                        chunk = m[:30]
+                        if i == _tab_idx:
+                            chunk = f"{_C.REV}{chunk}{_C.RST}"
+                        if preview:
+                            preview += "  "
+                        if len(preview) + len(chunk) + 2 > max_cols:
+                            preview += f"{_C.DIM}…{_C.RST}"
+                            break
+                        preview += chunk
+                    _tui_orig_stdout.write(f" {_C.DIM}›{_C.RST} {preview}")
 
                 # ── Input rows ──
                 for i in range(in_rows):
@@ -2725,7 +2746,8 @@ class Ralph:
                 sz = _tui_size()
                 h = sz.lines
                 in_rows = _input_height()
-                scroll_end = h - in_rows - 1
+                comp_rows = 1 if _tab_matches else 0
+                scroll_end = h - in_rows - comp_rows - 1
                 _tui_orig_stdout.write(f"\033[1;{scroll_end}r")
                 _tui_orig_stdout.write("\033[H\033[2J")
                 # Re-print last screenful of output
