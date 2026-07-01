@@ -162,6 +162,8 @@ if COLOR_ENABLED:
         BGGRN = _Code.BGGRN
         BGCYN = _Code.BGCYN
         BGMAG = _Code.BGMAG
+        BLK = _Code.BLK
+        BG = ''  # transparent "background" sentinel
 else:
     class _C:  # type: ignore[no-redef]
         RST = ''
@@ -190,6 +192,8 @@ else:
         BGGRN = ''
         BGCYN = ''
         BGMAG = ''
+        BLK = ''
+        BG = ''
 
 
 # ═══ Box Drawing Characters ═══
@@ -1270,6 +1274,507 @@ def writeln(s: str = ""):
     _sys.stdout.flush()
 
 
+# ═══════════════════════════════════════════════════════════════════
+# ═══ Badge — Small inline status labels ═══
+# ═══════════════════════════════════════════════════════════════════
+
+class Badge:
+    """Small colored label for status/type indicators.
+
+    Usage:
+        print(Badge("PASS", variant="success"))
+        print(Badge("ERR", variant="error"))
+        print(Badge("WARN", variant="warn"))
+        print(Badge("v2.1", variant="info"))
+        print(Badge("py", variant="neutral"))
+    """
+
+    VARIANTS = {
+        "success": (_C.BGRN, _C.WHT),
+        "error":   (_C.BRED, _C.WHT),
+        "warn":    (_C.BGYLW, _C.BLK),
+        "info":    (_C.BGCYN, _C.BLK),
+        "neutral": (_C.BBLK, _C.WHT),
+    }
+
+    @staticmethod
+    def _render(text: str, variant: str = "neutral", *, pad: int = 1) -> str:
+        bg, fg = Badge.VARIANTS.get(variant, Badge.VARIANTS["neutral"])
+        inner = f" {' ' * pad}{text}{' ' * pad} "
+        return f"{bg}{fg}{inner}{_C.RST}"
+
+    @staticmethod
+    def success(text: str = "OK") -> str:
+        return Badge._render(text, "success")
+
+    @staticmethod
+    def error(text: str = "ERR") -> str:
+        return Badge._render(text, "error")
+
+    @staticmethod
+    def warn(text: str = "WARN") -> str:
+        return Badge._render(text, "warn")
+
+    @staticmethod
+    def info(text: str = "INFO") -> str:
+        return Badge._render(text, "info")
+
+    @staticmethod
+    def neutral(text: str) -> str:
+        return Badge._render(text, "neutral")
+
+    def __new__(cls, text: str = "", variant: str = "neutral"):
+        """Allow Badge('OK', 'success') as shorthand."""
+        return Badge._render(text, variant)
+
+
+# ═══════════════════════════════════════════════════════════════════
+# ═══ Tag — Selectable / dismissible tags ═══
+# ═══════════════════════════════════════════════════════════════════
+
+class Tag:
+    """Inline tag chip, optionally closable.
+
+    Usage:
+        print(Tag("python"))
+        print(Tag("bug", closable=True))
+        print(Tag("urgent", variant="error", closable=True))
+        tags = Tag.group(["py", "js", "rs"], closable=True)
+    """
+
+    @staticmethod
+    def _render(label: str, variant: str = "neutral", closable: bool = False) -> str:
+        bg, fg = Badge.VARIANTS.get(variant, Badge.VARIANTS["neutral"])
+        close = f" {_C.DIM}×{_C.RST}" if closable else ""
+        return f"{bg}{fg} {label} {close}{_C.RST}"
+
+    @staticmethod
+    def group(labels: list[str], variant: str = "neutral", closable: bool = False) -> str:
+        """Render a row of tags with spacing."""
+        return ' '.join(Tag._render(l, variant, closable) for l in labels)
+
+    def __new__(cls, label: str = "", variant: str = "neutral", closable: bool = False):
+        return Tag._render(label, variant, closable)
+
+
+# ═══════════════════════════════════════════════════════════════════
+# ═══ InputField — Styled text input placeholder ═══
+# ═══════════════════════════════════════════════════════════════════
+
+class InputField:
+    """Styled input field (for non-REPL UI prompts).
+
+    Usage:
+        f = InputField(placeholder="filename.py", value="core")
+        print(f)
+        f.cursor_at(3)
+        print(f)
+    """
+
+    def __init__(
+        self,
+        placeholder: str = "",
+        value: str = "",
+        *,
+        width: int = 40,
+        border_style: str = "single",
+    ):
+        self.placeholder = placeholder
+        self.value = value
+        self.width = width
+        self._box = _get_border(border_style)
+        self._cursor = len(value)
+
+    @property
+    def cursor(self) -> int:
+        return self._cursor
+
+    def cursor_at(self, pos: int) -> None:
+        """Move cursor to position (clamped)."""
+        self._cursor = max(0, min(pos, len(self.value)))
+
+    def _rendered_text(self) -> str:
+        """The visible text portion: value padded with placeholder hints."""
+        if self.value:
+            return self.value[:self.width - 2]
+        if self.placeholder:
+            return f"{_C.DIM}{self.placeholder[:self.width - 2]}{_C.RST}"
+        return ' ' * (self.width - 2)
+
+    def __str__(self) -> str:
+        inner_w = self.width - 2
+        text = self._rendered_text()
+        # Truncate or pad
+        if len(text) > inner_w:
+            text = text[:inner_w - 1] + _BOX['dots']
+        text = text.ljust(inner_w)
+        return (
+            f"{_C.DIM}{self._box['tl']}{self._box['h'] * self.width}{self._box['tr']}{_C.RST}\n"
+            f"{_C.DIM}{self._box['v']}{_C.RST} {text} {_C.DIM}{self._box['v']}{_C.RST}\n"
+            f"{_C.DIM}{self._box['bl']}{self._box['h'] * self.width}{self._box['br']}{_C.RST}"
+        )
+
+    def render(self) -> str:
+        return str(self)
+
+
+# ═══════════════════════════════════════════════════════════════════
+# ═══ Panel — Collapsible content box ═══
+# ═══════════════════════════════════════════════════════════════════
+
+class Panel:
+    """Bordered content panel with optional collapse toggle.
+
+    Usage:
+        p = Panel("Logs", ["line 1", "line 2", "line 3"], collapsed=False)
+        print(p)
+        p.toggle()
+        print(p)  # single-line header only
+    """
+
+    def __init__(
+        self,
+        title: str = "",
+        lines: list[str] | None = None,
+        *,
+        collapsed: bool = False,
+        width: int = 52,
+        border_style: str = "single",
+        max_lines: int = 20,
+    ):
+        self.title = title
+        self.lines = lines or []
+        self.collapsed = collapsed
+        self.width = width
+        self._box = _get_border(border_style)
+        self.max_lines = max_lines
+
+    def toggle(self) -> None:
+        self.collapsed = not self.collapsed
+
+    def expand(self) -> None:
+        self.collapsed = False
+
+    def collapse(self) -> None:
+        self.collapsed = True
+
+    def __str__(self) -> str:
+        box = self._box
+        v = box['v']
+        h = box['h']
+        w = max(10, self.width)
+        inner_w = w - 2
+
+        out = []
+
+        # Top border with title + collapse indicator
+        toggle_icon = _BOX['rarr'] if self.collapsed else _BOX['darr']
+        title_line = f"{toggle_icon} {self.title}" if self.title else ""
+        if title_line:
+            left = f"{box['tl']}{h} {title_line} "
+            remaining = max(0, w - len(title_line) - 5)
+            bar = h * remaining
+        else:
+            left = box['tl']
+            bar = h * (w - 1)
+        out.append(f"{_C.DIM}{left}{bar}{box['tr']}{_C.RST}")
+
+        if not self.collapsed:
+            visible = self.lines[:self.max_lines]
+            for line in visible:
+                content = str(line)[:inner_w]
+                padding = inner_w - len(content)
+                out.append(
+                    f"{_C.DIM}{v}{_C.RST} {content}{' ' * max(0, padding)} "
+                    f"{_C.DIM}{v}{_C.RST}"
+                )
+            if len(self.lines) > self.max_lines:
+                more = f"... {len(self.lines) - self.max_lines} more lines"
+                out.append(
+                    f"{_C.DIM}{v}{_C.RST} {_C.DIM}{more}{_C.RST}"
+                    f"{' ' * max(0, inner_w - len(more))} "
+                    f"{_C.DIM}{v}{_C.RST}"
+                )
+            if not self.lines:
+                empty = _C.DIM + "(empty)" + _C.RST
+                out.append(
+                    f"{_C.DIM}{v}{_C.RST} {empty}"
+                    f"{' ' * max(0, inner_w - 7)} "
+                    f"{_C.DIM}{v}{_C.RST}"
+                )
+
+        # Bottom border
+        out.append(f"{_C.DIM}{box['bl']}{h * w}{box['br']}{_C.RST}")
+        return '\n'.join(out)
+
+    def render(self) -> str:
+        return str(self)
+
+
+# ═══════════════════════════════════════════════════════════════════
+# ═══ Layout — Multi-column / row layout engine ═══
+# ═══════════════════════════════════════════════════════════════════
+
+class Layout:
+    """Arrange multiple renderable objects into columns or rows.
+
+    Usage:
+        left = Panel("Left", ["a", "b"])
+        right = Panel("Right", ["1", "2"])
+        print(Layout(left, right))
+
+        # Vertical stacking
+        print(Layout(top, bottom, direction="vertical"))
+    """
+
+    def __init__(
+        self,
+        *children,
+        direction: str = "horizontal",
+        widths: list[int] | None = None,
+        gap: int = 2,
+    ):
+        self.children = list(children)
+        self.direction = direction
+        self.widths = widths
+        self.gap = gap
+
+    def _layout_horizontal(self, total_w: int) -> str:
+        n = len(self.children)
+        if n == 0:
+            return ""
+
+        # Compute column widths
+        if self.widths and len(self.widths) == n:
+            col_widths = list(self.widths)
+        else:
+            per_col = (total_w - (n - 1) * self.gap) // n
+            col_widths = [per_col] * n
+
+        # Render each child, split into lines
+        rendered = []
+        max_h = 0
+        for child, cw in zip(self.children, col_widths):
+            child_str = str(child)
+            if hasattr(child, 'width'):
+                # Resize Panel/Box to fit column
+                try:
+                    child.width = cw
+                except Exception:
+                    pass
+                child_str = str(child)
+            lines = child_str.split('\n')
+            max_h = max(max_h, len(lines))
+            # Pad/truncate each line to column width
+            padded = []
+            for ln in lines:
+                if len(ln) > cw:
+                    ln = ln[:cw - 1] + _BOX['dots']
+                padded.append(ln.ljust(cw))
+            rendered.append(padded)
+
+        # Merge rows
+        gap_str = ' ' * self.gap
+        result = []
+        for row_i in range(max_h):
+            row_parts = []
+            for col_i in range(n):
+                if row_i < len(rendered[col_i]):
+                    row_parts.append(rendered[col_i][row_i])
+                else:
+                    row_parts.append(' ' * col_widths[col_i])
+            result.append(gap_str.join(row_parts))
+        return '\n'.join(result)
+
+    def _layout_vertical(self, total_w: int) -> str:
+        sep = _C.DIM + _BOX['h'] * min(total_w, 80) + _C.RST
+        parts = []
+        for i, child in enumerate(self.children):
+            if i > 0:
+                parts.append(sep)
+            parts.append(str(child))
+        return '\n'.join(parts)
+
+    def __str__(self) -> str:
+        try:
+            tw = _shutil.get_terminal_size().columns
+        except Exception:
+            tw = 80
+        if self.direction == "vertical":
+            return self._layout_vertical(tw)
+        return self._layout_horizontal(tw)
+
+    def render(self) -> str:
+        return str(self)
+
+    @staticmethod
+    def columns(*children, widths: list[int] | None = None, gap: int = 2) -> "Layout":
+        """Shorthand for horizontal layout."""
+        return Layout(*children, direction="horizontal", widths=widths, gap=gap)
+
+    @staticmethod
+    def rows(*children) -> "Layout":
+        """Shorthand for vertical layout."""
+        return Layout(*children, direction="vertical")
+
+
+# ═══════════════════════════════════════════════════════════════════
+# ═══ Markdown — Lightweight MD → ANSI renderer ═══
+# ═══════════════════════════════════════════════════════════════════
+
+class Markdown:
+    """Render a subset of Markdown as ANSI-styled terminal text.
+
+    Supports: headings (# ## ###), bold (**text**), italic (*text*),
+    inline code (`code`), fenced code blocks (```), unordered lists (- *),
+    blockquotes (>), horizontal rules (---).
+
+    Usage:
+        md = Markdown("# Title\\n\\n- item 1\\n- item 2\\n\\n```py\\nprint(1)\\n```")
+        print(md)
+    """
+
+    def __init__(self, source: str, *, width: int = 80):
+        self.source = source
+        self.width = width
+
+    def _render_inline(self, text: str) -> str:
+        """Apply inline styles: **bold**, *italic*, `code`."""
+        # Bold **text**
+        import re as _re
+        text = _re.sub(r'\*\*(.+?)\*\*', lambda m: f"{_C.BLD}{m.group(1)}{_C.RST}", text)
+        # Italic *text* (but not **)
+        text = _re.sub(r'(?<!\*)\*(?!\*)(.+?)(?<!\*)\*(?!\*)', lambda m: f"{_C.ITL}{m.group(1)}{_C.RST}", text)
+        # Inline code `text`
+        text = _re.sub(r'`([^`]+)`', lambda m: f"{_C.BBLU}{m.group(1)}{_C.RST}", text)
+        return text
+
+    def _render_block(self, lines: list[str]) -> list[str]:
+        """Render a block of markdown lines."""
+        import re as _re
+        out = []
+        in_code_block = False
+        code_lang = ""
+
+        for line in lines:
+            # Fenced code block
+            if line.strip().startswith('```'):
+                if in_code_block:
+                    in_code_block = False
+                    continue
+                else:
+                    in_code_block = True
+                    code_lang = line.strip()[3:].strip()
+                    out.append(f"{_C.DIM}{_BOX['h'] * 4} {code_lang or 'code'} {_BOX['h'] * 4}{_C.RST}")
+                    continue
+
+            if in_code_block:
+                out.append(f"  {_C.BBLU}{line}{_C.RST}")
+                continue
+
+            stripped = line.strip()
+
+            # Headings
+            if stripped.startswith('### '):
+                out.append(f"\n{_C.BLD}{self._render_inline(stripped[4:])}{_C.RST}")
+            elif stripped.startswith('## '):
+                out.append(f"\n{_C.BLD}{_C.UND}{self._render_inline(stripped[3:])}{_C.RST}")
+            elif stripped.startswith('# '):
+                out.append(f"\n{_C.BLD}{_C.CYN}{self._render_inline(stripped[2:])}{_C.RST}")
+            # Horizontal rule
+            elif _re.match(r'^[-*_]{3,}$', stripped):
+                out.append(f"{_C.DIM}{_BOX['h'] * min(self.width, 60)}{_C.RST}")
+            # Blockquote
+            elif stripped.startswith('> '):
+                prefix = f"{_C.DIM}{_BOX['v']}{_C.RST} "
+                out.append(f"{prefix}{_C.ITL}{self._render_inline(stripped[2:])}{_C.RST}")
+            # Unordered list
+            elif _re.match(r'^[-*]\s', stripped):
+                content = self._render_inline(_re.sub(r'^[-*]\s', '', stripped))
+                out.append(f"  {_C.DIM}{_BOX['bull']}{_C.RST} {content}")
+            # Ordered list
+            elif _re.match(r'^\d+[.)]\s', stripped):
+                num = _re.match(r'^(\d+)[.)]', stripped).group(1)
+                content = self._render_inline(_re.sub(r'^\d+[.)]\s', '', stripped))
+                out.append(f"  {_C.DIM}{num}.{_C.RST} {content}")
+            # Empty line → blank
+            elif not stripped:
+                out.append("")
+            # Regular paragraph
+            else:
+                out.append(self._render_inline(line))
+
+        return out
+
+    def __str__(self) -> str:
+        lines = self.source.split('\n')
+        return '\n'.join(self._render_block(lines))
+
+    def render(self) -> str:
+        return str(self)
+
+
+# ═══════════════════════════════════════════════════════════════════
+# ═══ StatusBar — Bottom status bar ═══
+# ═══════════════════════════════════════════════════════════════════
+
+class StatusBar:
+    """Terminal bottom status bar with left/center/right segments.
+
+    Usage:
+        bar = StatusBar(left="NORMAL", center="core.py", right="L12 C45")
+        print(bar)
+    """
+
+    def __init__(
+        self,
+        left: str = "",
+        center: str = "",
+        right: str = "",
+        *,
+        width: int | None = None,
+        variant: str = "default",
+    ):
+        self.left = left
+        self.center = center
+        self.right = right
+        self._width = width
+        self.variant = variant
+
+    @property
+    def width(self) -> int:
+        if self._width is not None:
+            return self._width
+        try:
+            return _shutil.get_terminal_size().columns
+        except Exception:
+            return 80
+
+    def __str__(self) -> str:
+        w = self.width
+        # Left: fixed at start
+        left_s = f" {self.left} " if self.left else ""
+        # Right: fixed at end
+        right_s = f" {self.right} " if self.right else ""
+        # Center: fill remaining space
+        remaining = w - len(left_s) - len(right_s)
+        if remaining < 4:
+            center_s = self.center[:max(0, remaining)]
+        else:
+            # Center the text
+            pad_left = (remaining - len(self.center)) // 2
+            pad_right = remaining - len(self.center) - pad_left
+            center_s = f"{' ' * max(0, pad_left)}{self.center}{' ' * max(0, pad_right)}"
+
+        if self.variant == "inverse":
+            return f"{_C.REV}{left_s}{center_s}{right_s}{_C.RST}"
+        else:
+            return f"{_C.BLD}{_C.BBLK}{left_s}{center_s}{right_s}{_C.RST}"
+
+    def render(self) -> str:
+        return str(self)
+
+
 # ═══ Quick Test ═══
 
 if __name__ == '__main__':
@@ -1392,3 +1897,67 @@ if __name__ == '__main__':
 
     print()
     print(Style.dim("— All terminal_style features verified —"))
+
+    # ── New Components ──
+    print(Style.header("New Components"))
+
+    # Badge
+    print(Style.subheader("Badge"))
+    print(f"  {Badge('PASS', 'success')}  {Badge('ERR', 'error')}  "
+          f"{Badge('WARN', 'warn')}  {Badge('v2.1', 'info')}  {Badge('py', 'neutral')}")
+    print(f"  {Badge.success()} {Badge.error()} {Badge.warn()} {Badge.info()}")
+
+    # Tag
+    print(Style.subheader("Tag"))
+    print(f"  {Tag('python')}  {Tag('bug', variant='error', closable=True)}  "
+          f"{Tag('urgent', variant='warn', closable=True)}")
+    print(f"  {Tag.group(['py', 'js', 'rs', 'go'], closable=True)}")
+
+    # InputField
+    print(Style.subheader("InputField"))
+    fld = InputField(placeholder="filename.py", value="core", width=30)
+    print(fld)
+
+    # Panel
+    print(Style.subheader("Panel"))
+    p = Panel("System Status", [
+        f"{Style.ok()} Build:   {Style.success('PASS')}",
+        f"{Style.ok()} Tests:   {Style.success('67/67')}",
+        f"{Style.fail()} Lint:    {Style.error('3 issues')}",
+        f"{Style.pending()} Deploy:  {Style.warn('pending')}",
+    ], border_style="rounded")
+    print(p)
+    print("  Collapsed:")
+    p.collapse()
+    print(p)
+
+    # Layout
+    print(Style.subheader("Layout — Columns"))
+    left = Panel("Left", ["alpha", "beta", "gamma"], border_style="rounded")
+    right = Panel("Right", ["1. setup", "2. build", "3. test"], border_style="rounded")
+    print(Layout.columns(left, right))
+    print(Style.subheader("Layout — Rows"))
+    print(Layout.rows(left, right))
+
+    # Markdown
+    print(Style.subheader("Markdown"))
+    md_src = (
+        "# Hello World\n\n"
+        "This is **bold** and *italic* and `code`.\n\n"
+        "- item one\n"
+        "- item two\n\n"
+        "> A blockquote here\n\n"
+        "```py\n"
+        "def hello():\n"
+        "    print('hi')\n"
+        "```\n\n"
+        "## Section 2\n\n"
+        "1. First step\n"
+        "2. Second step"
+    )
+    print(Markdown(md_src))
+
+    # StatusBar
+    print(Style.subheader("StatusBar"))
+    print(StatusBar(left="NORMAL", center="ralph.py", right="L12 C45"))
+    print(StatusBar(left="INSERT", center="config.json", right="TOP", variant="inverse"))
