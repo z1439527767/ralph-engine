@@ -2452,6 +2452,10 @@ class Ralph:
                     return 'ctrl_d'
                 if ch == '\x0c':
                     return 'ctrl_l'
+                if ch == '\x17':
+                    return 'ctrl_w'
+                if ch == '\x0b':
+                    return 'ctrl_k'
                 return ch  # printable string of length 1
         else:
             import select as _select
@@ -2498,6 +2502,12 @@ class Ralph:
                     return 'ctrl_c'
                 if ch == '\x04':
                     return 'ctrl_d'
+                if ch == '\x0c':
+                    return 'ctrl_l'
+                if ch == '\x17':
+                    return 'ctrl_w'
+                if ch == '\x0b':
+                    return 'ctrl_k'
                 return ch
 
         # ═══════════════════════════════════════════════════════════
@@ -2681,14 +2691,14 @@ class Ralph:
                     for i, m in enumerate(_tab_matches):
                         chunk = m[:30]
                         if i == _tab_idx:
-                            chunk = f"{_C.REV}{chunk}{_C.RST}"
+                            chunk = f"{_ANSI.REV}{chunk}{R}"
                         if preview:
                             preview += "  "
                         if len(preview) + len(chunk) + 2 > max_cols:
-                            preview += f"{_C.DIM}…{_C.RST}"
+                            preview += f"{D}…{R}"
                             break
                         preview += chunk
-                    _tui_orig_stdout.write(f" {_C.DIM}›{_C.RST} {preview}")
+                    _tui_orig_stdout.write(f" {D}›{R} {preview}")
 
                 # ── Input rows ──
                 for i in range(in_rows):
@@ -2926,7 +2936,8 @@ class Ralph:
                 # ═══ Enter / multiline ═══
                 if ch == 'enter':
                     # Check for backslash continuation
-                    if _in_lines and _in_lines[_cursor_row].rstrip().endswith('\\'):
+                    if (_in_lines and _cursor_row < len(_in_lines)
+                            and _in_lines[_cursor_row].rstrip().endswith('\\')):
                         # Remove trailing backslash, start new line
                         cur = _in_lines[_cursor_row].rstrip()[:-1]
                         _in_lines[_cursor_row] = cur
@@ -2970,6 +2981,86 @@ class Ralph:
                         _in_lines.pop(_cursor_row)
                         _cursor_row -= 1
                         _cursor_col = len(prev)
+                    _draw_bars()
+                    continue
+
+                # ═══ Navigation: left / right / home / end / delete ═══
+                if ch == 'left':
+                    if _tab_matches:
+                        _tab_matches = []
+                    if _cursor_col > 0:
+                        _cursor_col -= 1
+                    elif _cursor_row > 0:
+                        _cursor_row -= 1
+                        _cursor_col = len(_in_lines[_cursor_row]) if _cursor_row < len(_in_lines) else 0
+                    _draw_bars()
+                    continue
+
+                if ch == 'right':
+                    if _tab_matches:
+                        _tab_matches = []
+                    if _cursor_row < len(_in_lines) and _cursor_col < len(_in_lines[_cursor_row]):
+                        _cursor_col += 1
+                    elif _cursor_row < len(_in_lines) - 1:
+                        _cursor_row += 1
+                        _cursor_col = 0
+                    _draw_bars()
+                    continue
+
+                if ch == 'home':
+                    if _tab_matches:
+                        _tab_matches = []
+                    _cursor_col = 0
+                    _draw_bars()
+                    continue
+
+                if ch == 'end':
+                    if _tab_matches:
+                        _tab_matches = []
+                    if _cursor_row < len(_in_lines):
+                        _cursor_col = len(_in_lines[_cursor_row])
+                    _draw_bars()
+                    continue
+
+                if ch == 'del':
+                    if _tab_matches:
+                        _tab_matches = []
+                    if _cursor_row < len(_in_lines) and _cursor_col < len(_in_lines[_cursor_row]):
+                        ln = _in_lines[_cursor_row]
+                        _in_lines[_cursor_row] = ln[:_cursor_col] + ln[_cursor_col + 1:]
+                    elif _cursor_row < len(_in_lines) - 1:
+                        # Merge with next line
+                        cur = _in_lines[_cursor_row]
+                        nxt = _in_lines.pop(_cursor_row + 1)
+                        _in_lines[_cursor_row] = cur + nxt
+                    _draw_bars()
+                    continue
+
+                # ═══ Ctrl+W — delete word backward ═══
+                if ch == 'ctrl_w':
+                    if _tab_matches:
+                        _tab_matches = []
+                    if _cursor_row < len(_in_lines):
+                        ln = _in_lines[_cursor_row]
+                        # Skip trailing whitespace
+                        pos = _cursor_col
+                        while pos > 0 and ln[pos - 1] == ' ':
+                            pos -= 1
+                        # Delete word characters
+                        while pos > 0 and ln[pos - 1] != ' ':
+                            pos -= 1
+                        _in_lines[_cursor_row] = ln[:pos] + ln[_cursor_col:]
+                        _cursor_col = pos
+                    _draw_bars()
+                    continue
+
+                # ═══ Ctrl+K — delete to end of line ═══
+                if ch == 'ctrl_k':
+                    if _tab_matches:
+                        _tab_matches = []
+                    if _cursor_row < len(_in_lines):
+                        ln = _in_lines[_cursor_row]
+                        _in_lines[_cursor_row] = ln[:_cursor_col]
                     _draw_bars()
                     continue
 
