@@ -44,9 +44,8 @@ def _supports_unicode() -> bool:
       2. WT_SESSION / TERM_PROGRAM env vars → True (modern terminals)
       3. PYTHONIOENCODING=utf-8 / PYTHONUTF8=1 → True (explicit override)
       4. sys.stdout.encoding starts with 'utf' → True
-      5. Live test: write a Unicode char, verify no error (most reliable)
-      6. Windows GetConsoleOutputCP() == 65001 → True
-      7. Fallback → False
+      5. Windows GetConsoleOutputCP() == 65001 → True
+      6. Fallback → False
     """
     if _os.name != 'nt':
         return True
@@ -69,20 +68,7 @@ def _supports_unicode() -> bool:
     except Exception:
         pass
 
-    # Live test: actually try rendering a Unicode char
-    # This catches Windows Terminal even when GetConsoleOutputCP() lies
-    try:
-        _sys.stdout.write('\u2500')  # ─ box-drawing horizontal
-        _sys.stdout.flush()
-        # If we got here without error, terminal handled it
-        # Erase the test character
-        _sys.stdout.write('\b \b')
-        _sys.stdout.flush()
-        return True
-    except Exception:
-        pass
-
-    # Legacy: Windows code page 65001 = UTF-8
+    # Windows code page 65001 = UTF-8 (no side effects, no screen writes)
     try:
         import ctypes
         return ctypes.windll.kernel32.GetConsoleOutputCP() == 65001
@@ -1351,7 +1337,7 @@ class Tag:
     @staticmethod
     def group(labels: list[str], variant: str = "neutral", closable: bool = False) -> str:
         """Render a row of tags with spacing."""
-        return ' '.join(Tag._render(l, variant, closable) for l in labels)
+        return ' '.join(Tag._render(label, variant, closable) for label in labels)
 
     def __new__(cls, label: str = "", variant: str = "neutral", closable: bool = False):
         return Tag._render(label, variant, closable)
@@ -1694,7 +1680,10 @@ class Markdown:
                 out.append(f"  {_C.DIM}{_BOX['bull']}{_C.RST} {content}")
             # Ordered list
             elif _re.match(r'^\d+[.)]\s', stripped):
-                num = _re.match(r'^(\d+)[.)]', stripped).group(1)
+                _m = _re.match(r'^(\d+)[.)]', stripped)
+                if _m is None:
+                    continue
+                num = _m.group(1)
                 content = self._render_inline(_re.sub(r'^\d+[.)]\s', '', stripped))
                 out.append(f"  {_C.DIM}{num}.{_C.RST} {content}")
             # Empty line → blank
@@ -1920,16 +1909,16 @@ if __name__ == '__main__':
 
     # Panel
     print(Style.subheader("Panel"))
-    p = Panel("System Status", [
+    panel = Panel("System Status", [
         f"{Style.ok()} Build:   {Style.success('PASS')}",
         f"{Style.ok()} Tests:   {Style.success('67/67')}",
         f"{Style.fail()} Lint:    {Style.error('3 issues')}",
         f"{Style.pending()} Deploy:  {Style.warn('pending')}",
     ], border_style="rounded")
-    print(p)
+    print(panel)
     print("  Collapsed:")
-    p.collapse()
-    print(p)
+    panel.collapse()
+    print(panel)
 
     # Layout
     print(Style.subheader("Layout — Columns"))

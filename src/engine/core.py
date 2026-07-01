@@ -9,7 +9,6 @@ Architecture:
   Evolve: self-healing, pattern detection, auto-rules
 """
 import collections as _collections
-import fnmatch as _fnmatch
 import glob as globmod
 
 # Force UTF-8 I/O to prevent cp1252 encoding errors on Windows.
@@ -154,7 +153,7 @@ from src.engine.progress_tracker import ProgressTracker
 from src.engine.selfheal import ErrorOracle
 from src.engine.selftest import TestRunner
 from src.engine.terminal_style import _C as _ANSI
-from src.engine.terminal_style import Box, Style, icons, Table
+from src.engine.terminal_style import Box, Style, Table, icons
 
 # ═══ Tool modules ═══
 from src.tools.git import git_blame, git_diff, git_log, git_status
@@ -2301,9 +2300,9 @@ class Ralph:
         def _reset_term():
             try:
                 sys.stdout = _tui_orig_stdout
-                _tui_orig_stdout.write("\033[r")
-                _tui_orig_stdout.write("\033[?25h")
-                _tui_orig_stdout.write("\033[H\033[2J")
+                _tui_orig_stdout.write("\033[r")       # reset scroll region
+                _tui_orig_stdout.write("\033[?25h")     # show cursor
+                _tui_orig_stdout.write("\033[?1049l")   # exit alternate screen
                 _tui_orig_stdout.flush()
             except Exception:
                 pass
@@ -2362,6 +2361,8 @@ class Ralph:
         _is_running = False
         _spinner_chars = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
         _spin_i = 0
+        _last_size = (0, 0)  # for terminal resize detection in spinner
+        _scroll_x = 0  # horizontal scroll offset for long input lines
         _session_start = time.time()
         _status_model = ""
         _status_tokens = ""
@@ -2373,11 +2374,20 @@ class Ralph:
 
         class _SyncWriter:
             """Delegates to real stdout under draw_lock. Captures to ring."""
+            _ANSI_STRIP_RE = re.compile(r'\x1b\[[0-9;]*[a-zA-Z]')
+
+            @staticmethod
+            def _strip_ansi(s: str) -> str:
+                return _SyncWriter._ANSI_STRIP_RE.sub('', s)
+
             def write(self, s):
                 nonlocal _line_acc
                 with _draw_lock:
                     ret = _tui_orig_stdout.write(s)
-                    _line_acc += s
+                    # Strip ANSI escape codes before scrollback capture
+                    # so PgUp scrollback shows clean text, not raw control sequences.
+                    clean = _SyncWriter._strip_ansi(s)
+                    _line_acc += clean
                     while '\n' in _line_acc:
                         idx = _line_acc.index('\n')
                         _output_lines.append(_line_acc[:idx])
@@ -2600,7 +2610,6 @@ class Ralph:
         R = _ANSI.RST
         C = _ANSI.CYN
         Y = _ANSI.YLW
-        G = _ANSI.GRN
 
         def _fmt_time(secs: float) -> str:
             if secs < 60:
@@ -2613,17 +2622,15 @@ class Ralph:
         # RENDER: bottom bars
         # ═══════════════════════════════════════════════════════════
         def _input_height() -> int:
-            """How many rows the input area needs (1 + number of extra lines)."""
-            total_text = "\n".join(_in_lines)
-            sz = _tui_size()
-            usable = max(1, sz.columns - 4)
-            # Ceiling division: (a + b - 1) // b = ceil(a / b)
-            text_rows = (len(total_text) + usable - 1) // usable
-            return max(1, min(8, max(text_rows, len(_in_lines))))
+            """Rows needed for the input area. Long lines scroll horizontally.
+            +1 row for continuation hint when there's content."""
+            has_content = any(line for line in _in_lines)
+            n = len(_in_lines) + (1 if has_content else 0)
+            return max(1, min(8, n))
 
         def _draw_bars(show_text=None):
             """Draw bottom bars: status row + completion preview + input rows. Thread-safe."""
-            nonlocal _spin_i, _status_model, _status_tokens
+            nonlocal _spin_i, _status_model, _status_tokens, _scroll_x
             try:
                 sz = _tui_size()
                 h, w = sz.lines, sz.columns
@@ -2701,6 +2708,16 @@ class Ralph:
                     _tui_orig_stdout.write(f" {D}›{R} {preview}")
 
                 # ── Input rows ──
+                max_ln = max(1, w - 4)  # " >  " = 4 chars
+                # ── Horizontal scroll: keep cursor visible ──
+                if _cursor_row < len(_in_lines):
+                    col = _cursor_col
+                    if col < _scroll_x:
+                        _scroll_x = col
+                    elif col >= _scroll_x + max_ln:
+                        _scroll_x = col - max_ln + 1
+                    _scroll_x = max(0, _scroll_x)
+
                 for i in range(in_rows):
                     irow = h - in_rows + i + 1
                     _tui_orig_stdout.write(f"\033[{irow};1H\033[2K")
@@ -2712,9 +2729,15 @@ class Ralph:
                     if i < len(_in_lines):
                         ln = _in_lines[i]
                         if ln:
-                            max_ln = max(1, w - 5)  # reserve space for prefix
-                            _tui_orig_stdout.write(ln[:max_ln])
-                        elif i == 0 and all(not l for l in _in_lines):
+                            displayed = ln[_scroll_x:_scroll_x + max_ln]
+                            if _scroll_x > 0:
+                                # Show left-overflow indicator
+                                displayed = f"{D}←{R}" + displayed[1:]
+                            if _scroll_x + max_ln < len(ln):
+                                # Show right-overflow indicator
+                                displayed = displayed[:-1] + f"{D}→{R}"
+                            _tui_orig_stdout.write(displayed)
+                        elif i == 0 and all(not line for line in _in_lines):
                             _tui_orig_stdout.write(
                                 f"{D}(type your task...){R}")
                     elif i == len(_in_lines):
@@ -2727,9 +2750,9 @@ class Ralph:
                     crow = min(_cursor_row, len(_in_lines) - 1)
                     ccol = min(_cursor_col, len(_in_lines[crow]) if crow < len(_in_lines) else 0)
                     cur_y = h - in_rows + crow + 1
-                    cur_x = 4 + ccol  # 4 = " >  " prefix
-                    if cur_x <= w:
-                        _tui_orig_stdout.write(f"\033[{cur_y};{cur_x}H")
+                    cur_x = 4 + ccol - _scroll_x  # adjust for horizontal scroll
+                    cur_x = max(4, min(cur_x, w))  # clamp to valid range
+                    _tui_orig_stdout.write(f"\033[{cur_y};{cur_x}H")
                     _tui_orig_stdout.write("\033[?25h")
                 else:
                     # Running: restore cursor to output area, hide it
@@ -2823,14 +2846,17 @@ class Ralph:
         # INITIAL TERMINAL SETUP
         # ═══════════════════════════════════════════════════════════
         sz = _tui_size()
-        h, w = sz.lines, sz.columns
+        h, _w = sz.lines, sz.columns
         in_rows = _input_height()
         scroll_end = h - in_rows - 1
+        # Enter alternate screen buffer FIRST — protects main screen from
+        # scroll-region corruption on crash or unclean exit.
+        _tui_orig_stdout.write("\033[?1049h")
         if scroll_end >= 2:
-            sys.stdout.write(f"\033[1;{scroll_end}r")
-        sys.stdout.write("\033[H")
-        sys.stdout.write("\033[?25l")
-        sys.stdout.flush()
+            _tui_orig_stdout.write(f"\033[1;{scroll_end}r")
+        _tui_orig_stdout.write("\033[H")
+        _tui_orig_stdout.write("\033[?25l")
+        _tui_orig_stdout.flush()
 
         # ═══════════════════════════════════════════════════════════
         # INPUT DAEMON
@@ -2839,7 +2865,7 @@ class Ralph:
             nonlocal _in_text, _in_lines, _cursor_col, _cursor_row
             nonlocal _history, _hist_idx, _hist_saved
             nonlocal _tab_matches, _tab_idx, _tab_prefix
-            nonlocal _scroll_off
+            nonlocal _scroll_off, _scroll_x
 
             while not stop_evt.is_set():
                 ch = _getch()
@@ -2885,6 +2911,7 @@ class Ralph:
                         _in_lines = text.split('\n')
                         _cursor_col = len(_in_lines[-1]) if _in_lines else 0
                         _cursor_row = len(_in_lines) - 1
+                        _scroll_x = 0
                         _tab_matches = []
                         _draw_bars()
                     continue
@@ -2896,6 +2923,7 @@ class Ralph:
                         _in_lines = text.split('\n')
                         _cursor_col = len(_in_lines[-1]) if _in_lines else 0
                         _cursor_row = len(_in_lines) - 1
+                        _scroll_x = 0
                         _tab_matches = []
                         _draw_bars()
                     elif _hist_idx == 0:
@@ -2903,6 +2931,7 @@ class Ralph:
                         _in_lines = _hist_saved.split('\n')
                         _cursor_col = len(_in_lines[-1]) if _in_lines else 0
                         _cursor_row = len(_in_lines) - 1
+                        _scroll_x = 0
                         _tab_matches = []
                         _draw_bars()
                     continue
@@ -2944,14 +2973,16 @@ class Ralph:
                         _cursor_row += 1
                         _in_lines.insert(_cursor_row, "")
                         _cursor_col = 0
+                        _scroll_x = 0
                         _draw_bars()
                         continue
 
                     # Submit
-                    text = "\n".join(l.rstrip() for l in _in_lines).strip()
+                    text = "\n".join(line.rstrip() for line in _in_lines).strip()
                     _in_lines = [""]
                     _cursor_col = 0
                     _cursor_row = 0
+                    _scroll_x = 0
                     _tab_matches = []
                     _hist_idx = -1
                     _hist_saved = ""
@@ -3176,12 +3207,54 @@ class Ralph:
                 _tui_orig_stdout.flush()
 
                 # ═══ Execute ═══
+                # Start spinner daemon — keeps the status bar animated
+                # during LLM execution (otherwise spinner freezes).
+                _spin_evt = threading.Event()
+                _spinner_frames = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+
+                def _spin_daemon():
+                    nonlocal _spin_i, _last_size
+                    while not _spin_evt.is_set():
+                        ch = _spinner_frames[_spin_i % len(_spinner_frames)]
+                        try:
+                            sz2 = _tui_size()
+                            in2 = _input_height()
+                            srow = sz2.lines - in2 - 1
+                            # Terminal resize: fix scroll region so output
+                            # doesn't spill into the status/input area.
+                            cur = (sz2.lines, sz2.columns)
+                            if cur != _last_size:
+                                _last_size = cur
+                                se = sz2.lines - in2 - 1
+                                if se >= 2:
+                                    with _draw_lock:
+                                        _tui_orig_stdout.write(
+                                            f"\033[1;{se}r"
+                                        )
+                        except Exception:
+                            srow = 1
+                        with _draw_lock:
+                            _tui_orig_stdout.write(
+                                f"\033[s\033[{srow};2H{Y}{ch}{R}\033[u"
+                            )
+                            _tui_orig_stdout.flush()
+                        _spin_i += 1
+                        _spin_evt.wait(0.1)
+
+                _spin_thread = threading.Thread(
+                    target=_spin_daemon, daemon=True, name="tui-spinner"
+                )
+
                 if user.startswith('/'):
                     _is_running = True
+                    _spin_thread.start()
                     self._handle_command(user)
+                    _spin_evt.set()
+                    _spin_thread.join(timeout=0.3)
                     _is_running = False
                 else:
                     _is_running = True
+                    _spin_thread.start()
                     try:
                         self.run(user)
                     except KeyboardInterrupt:
@@ -3189,6 +3262,9 @@ class Ralph:
                     except Exception:
                         import traceback as _tb
                         _tb.print_exc()
+                    finally:
+                        _spin_evt.set()
+                        _spin_thread.join(timeout=0.3)
                     _is_running = False
 
                 # ═══ Save history + refresh bars ═══
@@ -3484,7 +3560,9 @@ class Ralph:
 
         elif c == '/style':
             from src.engine.terminal_style import (
-                Tree, Progress, SUPPORT_UNICODE, COLOR_ENABLED,
+                COLOR_ENABLED,
+                SUPPORT_UNICODE,
+                Tree,
             )
             print(Style.header("Terminal Style System Demo"))
             print(f"  Unicode: {Style.success(str(SUPPORT_UNICODE))}"
